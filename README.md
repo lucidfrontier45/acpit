@@ -53,6 +53,7 @@ Instead of relying on slow SFTP transfers or ad-hoc SSH commands, `acpit` adopts
                                     ├── File System & Watcher
                                     ├── Git Engine
                                     └── PTY Manager (Terminal)
+```
 
 ---
 
