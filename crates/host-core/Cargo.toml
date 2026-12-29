@@ -1,0 +1,21 @@
+[package]
+name = "acpit-host-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+acpit-protocol = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time", "process", "io-util", "fs", "macros"] }
+portable-pty = { workspace = true }
+uuid = { workspace = true }
+notify = { workspace = true }
+notify-debouncer-mini = { workspace = true }
+ignore = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "process", "io-util", "fs"] }
