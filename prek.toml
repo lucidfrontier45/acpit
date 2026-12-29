@@ -1,0 +1,17 @@
+# Configuration file for `prek`, a git hook framework written in Rust.
+# See https://prek.j178.dev for more information.
+#:schema https://www.schemastore.org/prek.json
+
+[[repos]]
+repo = "local"
+hooks = [
+  {
+    id = "cargo-fmt-nightly",
+    name = "cargo fmt (nightly)",
+    entry = "cargo +nightly fmt",
+    language = "system",
+    types = ["rust"],
+    pass_filenames = false,
+    always_run = true
+  }
+]

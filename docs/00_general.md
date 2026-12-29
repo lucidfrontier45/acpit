@@ -1,0 +1,95 @@
+# ACPクライアント兼リッチエディタ 実装プラン（全体概要）
+
+## 1. プロジェクトの目的と要件
+Markion をベースとしたクロスプラットフォームなUI層と、Rust製の軽量な実行エンジン（`host-core` / Remote Bridge）を組み合わせ、ローカル・WSL・SSHのいずれの環境でもシームレスに動作する開発環境を構築する。
+
+### 実現する機能
+- **ACPクライアント**: Agent Client Protocol (JSON-RPC 2.0 over stdio) 対応、ユーザー承認（Permission）UI、チャットストリーム表示
+- **ファイルビューワー**: `.gitignore` を考慮した高速なディレクトリ走査とファイル監視
+- **リッチなMarkdown Editor / Viewer**: Markionベースの編集・プレビュー体験（リモート環境上の相対パス画像表示にも対応）
+- **Terminal 統合**: 複数タブ・対話シェル・リサイズ対応の統合ターミナル（ACPエージェントのコマンド実行とも連携）
+- **Git 統合**: ステータス確認、Diff表示、ステージング、コミット等の基本操作
+- **ローカル / SSH / WSL 対応**: 接続先を意識させない統一的な操作感
+- **クロスプラットフォーム**: Windows / macOS / Linux 対応
+
+---
+
+## 2. 全体アーキテクチャ（Zed型 Split Architecture）
+
+UI層は接続先（ローカル / WSL / SSH）を一切意識せず、すべて **`WorkspaceClient` トレイト** 経由で操作する。
+リモート接続時は、Zed の `remote_server` の設計思想（単一バイナリの自動配置＋1本の `stdio` 多重化）を採用しつつ、ACPとエディタ機能に特化した極薄の独自 **Remote Bridge** を配置する。
+
+```text
+┌──────────────────────────────────────────────────────────┐
+│  UI層 (Markion ベース / クロスプラットフォーム)              │
+│  [Markdown Editor/Viewer] [File Tree] [Git UI]           │
+│  [ACP Chat & 承認UI]      [Terminal UI]                  │
+└───────────────────────────┬──────────────────────────────┘
+                            │ WorkspaceClient (統一API)
+             ┌──────────────┴──────────────┐
+             ▼ (ローカル実行)               ▼ (SSH / WSL)
+   [LocalWorkspaceClient]          [RemoteWorkspaceClient]
+   (host-core を直接呼び出し)        (Transport: ssh -T / wsl.exe)
+                                           │ 1本の stdio (Length-Prefixed + MessagePack)
+                                           ▼
+                                  [Remote Bridge (単一バイナリ)]
+                                           │
+                                  [host-core (リモート側で実行)]
+                                    ├── ACP Agent Runner
+                                    ├── File System & Watcher
+                                    ├── Git Engine
+                                    └── PTY Manager (Terminal)
+```
+
+### この構成のメリット
+1. **ローカル実行のオーバーヘッドゼロ**: ローカル時は `host-core` をインプロセスで直接呼び出す。
+2. **コード重複ゼロ**: `bridge` バイナリは `host-core` を `stdio` のRPCに繋ぐだけの薄いラッパーであり、機能追加がローカル・WSL・SSHすべてに自動反映される。
+3. **ライセンスの独立性**: Zed のコード（GPL-3.0）を直接組み込まずクリーンルーム実装することで、Markionのライセンス体系を維持できる。
+4. **低遅延・高信頼**: ファイルI/O・ファイル監視・Git操作・PTY・ACPエージェントのローカル処理をすべてリモート側で完結させ、UIに必要な差分と承認リクエストのみを通信する。
+
+---
+
+## 3. Cargo Workspace 構成
+
+```text
+my-editor/
+├── Cargo.toml                  # Workspace 定義
+└── crates/
+    ├── protocol/               # Frame, RpcRequest/Response, StreamEvent, Codec (MessagePack)
+    ├── host-core/              # コア実行エンジン (ACP, FS, Watcher, Git, PTY)
+    ├── bridge/                 # リモート配置用の単一バイナリ (musl静的リンク対象)
+    ├── transport/              # Local / WSL / SSH の接続管理・自動デプロイ・ハンドシェイク
+    └── app/                    # Markion ベースの UI 本体
+```
+
+---
+
+## 4. 開発ロードマップ
+
+### Phase 1: ローカル完結の骨格づくり
+- Cargo Workspace の構築と `protocol` クレートの基本型定義
+- `host-core` に FS（一覧・読み書き・監視）、Git（status/diff/stage/commit）、PTY（`portable-pty`）を実装
+- `LocalWorkspaceClient` を介して Markion ベースの UI と接続し、ローカル環境でエディタ・ファイルツリー・Git・ターミナルが動く状態にする
+
+### Phase 2: ACPクライアント統合
+- `host-core` に ACP エージェントのプロセス管理と JSON-RPC 中継を実装
+- エージェントからの `fs/*` や `terminal/*` リクエストを `host-core` 内で処理・ルーティング
+- UI に ACP チャットペインとユーザー承認ダイアログ（`session/request_permission`）を実装
+
+### Phase 3: Remote Bridge 化と WSL 対応
+- `bridge` バイナリを作成し、`stdio` のハンドシェイクと MessagePack フレーム通信を実装
+- `RemoteWorkspaceClient`（優先度付き送受信キュー + `oneshot` RPC管理）を実装
+- まずは手元でデバッグしやすい WSL（`wsl.exe`）経由での自動配置・起動・疎通を完成させる
+
+### Phase 4: SSH 対応と運用面の仕上げ
+- `Transport` に `ssh -T` による接続・バイナリ自動転送・ログインシェル経由の起動を追加
+- ネットワーク切断時の検知・再接続フロー、リモート側のゾンビプロセス防止（親プロセス終了時の確実なKill）を実装
+- リモート上の Markdown 相対パス画像キャッシュ等のパフォーマンスチューニング
+
+---
+
+## 5. 各コンポーネント詳細ドキュメント
+- [01_protocol.md](./01_protocol.md): 通信プロトコル・フレーミング・型定義
+- [02_host_core.md](./02_host_core.md): コア実行エンジン（ACP, FS, Git, PTY）
+- [03_bridge_and_transport.md](./03_bridge_and_transport.md): Remote Bridge・自動デプロイ・Transport層
+- [04_ui_integration.md](./04_ui_integration.md): UI層統合（Markion, `WorkspaceClient`, Terminal UI）
