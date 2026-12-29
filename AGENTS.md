@@ -4,8 +4,10 @@
 - Rust 1.100+ (Edition 2024)
 
 ## Project Layout
-- All code lives under `src/`; `Cargo.toml` is configured for Edition 2024.
-- Place integration tests in `src/tests/` (or `src/integration_tests.rs`) wrapped in `#[cfg(test)]`, never in a top-level `tests/` folder. This avoids crate re-compilation and reduces linking time.
+- Phase 1a migrates the root package to a virtual Cargo workspace (resolver 3). Until migration, the root package uses `src/`.
+- Keep each crate's Rust code in `crates/<x>/src/`. Inherit Edition 2024 and Rust 1.100 from the workspace and manage shared dependencies at the root.
+- Place integration-style tests in each crate's `src/tests.rs` and `src/tests/` (or `src/integration_tests.rs`), gated by `#[cfg(test)]`. Never create workspace- or crate-level `tests/` directories. This avoids crate re-compilation and reduces linking time.
+- Keep wire types, errors, limits and codecs in `protocol`; host operations in `host-core`; client traits, session handles and implementations in `transport`. CLI and UI use the client API. Keep contracts in `docs/00`–`04` in sync.
 
 ## License Header
 Every source file must start with this 2-line header (see `LICENSE` / MITNC-1.1):
@@ -20,13 +22,14 @@ Every source file must start with this 2-line header (see `LICENSE` / MITNC-1.1)
 
 ## Module Layout
 - Never create `mod.rs` files.
-- For module `x`, use `src/x.rs` with child modules in `src/x/`.
+- Within each crate, for module `x`, use `src/x.rs` with child modules in `src/x/`.
 
 ## Development Workflow
 Run this verification only when Rust source files are added or changed (`.rs` files); skip it for docs, config, or other non-Rust edits.
 
-Then verify in this order. If any step fails, fix the issues and re-run from step 1.
+Run from the workspace root in this order. If any step fails, fix the issues and re-run from step 1.
 1. `cargo check -q`
 2. `cargo test -q`
 3. `cargo clippy -q --fix --allow-dirty`
 4. `cargo clippy -q -- -D warnings`
+5. `cargo +nightly fmt`

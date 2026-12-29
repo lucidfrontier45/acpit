@@ -4,7 +4,7 @@
 
 ---
 
-## 1. ハンドシェイク（`stdout` 汚染対策）
+## 1. ハンドシェイク（Phase 3、`stdout` 汚染対策）
 
 SSH や WSL 経由でコマンドを起動した際、リモートの `.bashrc` 等が出力するバナー文字や警告が `stdout` に混入することがある。バイナリフレーム通信を開始する前に、テキスト行のマジックトークンで同期をとる。
 
@@ -23,7 +23,16 @@ SSH や WSL 経由でコマンドを起動した際、リモートの `.bashrc` 
   - ターミナルの生バイト列や Markdown 内の画像バイナリを Base64 変換なしで高速に運ぶため。
   - `rmp_serde::to_vec_named` を使用し、フィールド名を含めることでバージョン間の後方互換性を確保する。
   - バイト列フィールドには必ず `#[serde(with = "serde_bytes")]` を付与する。
-- **最大フレームサイズ**: `32 MiB`（異常なヘッダによる OOM 防止）。
+- **上限**: 下表の値は境界を含む（1 MiB = 1,048,576 バイト）。ファイルと diff は Local / Remote 共通。テキストは UTF-8 バイト数で数える。
+
+| 定数 | MiB | 適用対象 |
+|---|---:|---|
+| MAX_FRAME_SIZE | 32 | 4 バイトのヘッダーを除く、RPC 等の包装を含む MessagePack 全体 |
+| MAX_TEXT_SIZE | 16 | テキスト読み書き |
+| MAX_BINARY_SIZE | 24 | バイナリ読み込み |
+| MAX_GIT_DIFF_SIZE | 8 | staged / unstaged の差分 |
+
+ホストは上限 + 1 バイトまでの読み取り等で超過を検出し、切り詰めず `PayloadTooLarge` を返す。フレーム上限は一覧等の集合にも適用し、送信前に検査する。チャンク転送は対象外。
 
 ```text
 +-----------------------+-----------------------------------+
@@ -83,6 +92,28 @@ pub enum StreamEvent {
 
 ---
 
-## 4. 実装上の注意点
-- `read_frame` は `UnexpectedEof` を正常な切断（`Ok(None)`）として扱い、上位レイヤーにクリーンな終了を伝える。
-- パスはすべて「ワークスペースルートからの相対パス（POSIX形式 `/` 区切り）」または「リモート環境の絶対パス」に統一し、プロトコル上で Windows のバックスラッシュ `\` を混ぜない。
+## 4. v1 の互換性とエラー
+
+`PROTOCOL_VERSION = 1`。Phase 1a では型・コーデックを検証し、Phase 3 の接続時には非互換バージョンを拒否する。既存の名前・意味は変更しない。追加フィールドは必要に応じて `#[serde(default)]` で欠落を許容し、未知のバリアントはプロトコルエラー。非互換変更時はバージョンを上げる。
+
+`RpcResult<T> = Result<T, RpcError>`。共通の `RpcError { code: ErrorCode, message: String }` を使い、呼び出し元はメッセージを解析せず code で分岐する。
+
+| 分類 | ErrorCode |
+|---|---|
+| I/O・パス | Io, NotFound, InvalidPath, PermissionDenied |
+| 入力・制限 | InvalidArgument, InvalidEncoding, PayloadTooLarge, Conflict |
+| 機能・実行 | Git, Terminal, Unsupported, Internal |
+| 通信・中断 | Protocol, Timeout, Disconnected, Cancelled |
+
+### コーデック
+
+- `encode_frame` / `write_frame` はサイズ検査の後、長さと本文を書き込む。`read_frame` は本文の確保前に長さを検査する。I/O は Tokio の AsyncRead / AsyncWrite を使う。
+- 次のヘッダーの先頭を読む前の EOF のみ `Ok(None)`。ヘッダー途中・本文途中の切断は `UnexpectedEof`。上限超過や不正な MessagePack は `InvalidData`。壊れたフレームの後は読み続けない。
+- `BinaryContent` の内側のバイト列にも serde_bytes を適用する。往復だけでなく MessagePack の bin 型を検証する。
+
+### パスとイベント
+
+- 初期化時の root はホスト側の指定。操作対象（PTY の cwd を含む）はルート相対 POSIX パス。`.` はルート。コマンド引数そのものはパス変換しない。検証は [Host Core](./02_host_core.md) に従う。
+- `FileEntry { name, path, is_dir, is_symlink, size }`、`GitFileStatus { path, index, worktree, original_path }` のパスも同じ基準。Git の XY は各 char、旧パスは任意。GitDiff の path 省略は workspace 全体。
+- `FsChanged { paths: [] }` は変更範囲不明のため全再読込。PTY は同一 ID の出力順を維持し、正常終了時の最後は TermExit。ワイヤー上の ID はクライアントのセッション内に隠す。
+- Phase 1a では ACP 型は定義するが操作は Unsupported。配信経路は [Transport](./03_bridge_and_transport.md) に従い、全イベントを単一の broadcast に流さない。
