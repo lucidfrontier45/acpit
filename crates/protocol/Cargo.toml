@@ -1,0 +1,17 @@
+[package]
+name = "acpit-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_bytes = { workspace = true }
+rmp-serde = { workspace = true }
+tokio = { workspace = true, features = ["io-util"] }
+
+[dev-dependencies]
+rmpv = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread"] }

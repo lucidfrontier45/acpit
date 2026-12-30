@@ -4,6 +4,20 @@
 
 ---
 
+## クライアント共通契約
+
+Phase 1a では transport に [WorkspaceClient と TerminalSession](./04_ui_integration.md) を置く。LocalWorkspaceClient は Arc<HostCore> に直接委譲し、シリアライズしない。ping は seq を返し、ACP は Unsupported。shutdown は冪等で、最後の所有者の Drop は停止を要求する。
+
+| 対象 | 配送 | 遅延・終了時の扱い |
+|---|---|---|
+| FS | 初回購読で起動、broadcast | Lagged または空の paths で全再読込。受信側の Drop で転送タスクを終了しホスト側の購読を解放する |
+| PTY | セッション別 bounded mpsc | 順序維持・バックプレッシャー。出力排出後に Exit |
+| ACP（Phase 2） | 専用 bounded mpsc | 暗黙に破棄せず、配送不能を呼び出し元に伝える |
+
+セッションの受信先は open が返る前に準備する。close は対象だけを終了・回収し、ハンドルの Drop は停止要求を送る。受信待ちや満杯の出力キューで close / shutdown が永久待機しないようにする。
+
+以下は Phase 3（WSL・Bridge）以降の設計。SSH 運用は Phase 4。
+
 ## 1. Remote Bridge バイナリ (`crates/bridge`)
 
 ### 役割
@@ -43,12 +57,18 @@ SSH / WSL 接続時、ユーザーが手動でリモートにバイナリを置�
 [UI / WorkspaceClient 呼び出し]
    ├── RPC Request / ACP / TermResize ──▶ [高優先度チャネル (mpsc)] ─┐
    └── TermInput / 大量データ          ──▶ [通常優先度チャネル (mpsc)] ─┴─▶ [Writer Task (biased select!)] ──▶ stdio stdin
-                                                                                                                  
-[UI (broadcast::Receiver)] ◀── StreamEvent ──┐
-[Pending Map (DashMap<u64, oneshot>)] ◀── Response ──┴── [Reader Task] ◀── stdio stdout
+
+stdio stdout → Reader Task
+   ├── Response → Pending Map → oneshot
+   ├── FsChanged → broadcast
+   ├── TermOutput / TermExit → term_id 別 bounded mpsc
+   └── AcpMessage / AcpExited → ACP 専用 bounded mpsc
 ```
 
+- Bridge は TermOpened 応答を当該 ID の最初のイベントより先に送る。Reader は応答処理中に受信先を登録してから open の待機者へハンドルを渡す。短命な子の出力も取り逃さない。
+- 単一の受信ループを遅い PTY の送信待ちで止めない。Phase 3 ではセッション別の流量制御を設計し、配送不能時は該当セッションを明示的なエラーで終了する。無制限の退避や黙った破棄はしない。
+
 ### 実装の勘所
-- **優先度付き書き込み**: `tokio::select! { biased; ... }` を使い、高優先度チャネル（RPC / ACP / 制御）を常に通常優先度チャネル（Terminal 出力等）より先に処理する。これにより、リモートで大量のログが出力されていても、ACP のキャンセルやファイル保存がブロックされない。
+- **優先度付き書き込み**: `tokio::select! { biased; ... }` を使い、高優先度チャネル（RPC / ACP / 制御）を常に通常優先度チャネル（Terminal 出力等）より先に処理する。制御要求の待ち時間を抑えつつ、通常キューの飢餓も防ぐ。
 - **RPC の応答待ち**: リクエスト送信時に `AtomicU64` で `id` を採番し、`DashMap<u64, oneshot::Sender<Result<RpcResponse, RpcError>>>` に登録してから送信する。タイムアウト処理もここでラップする。
-- **切断検知**: Reader Task が終了したら、`Pending Map` に残っているすべての `oneshot` に切断エラーを返して UI 側のハングを防ぎ、UI へ「切断イベント」を通知する。
+- **切断検知**: Reader Task が終了したら、`Pending Map` に残っているすべての `oneshot` に切断エラーを返して UI 側のハングを防ぎ、セッション・ACP の待機者にも Disconnected を伝える。FS 購読を閉じ、UI に切断を通知する。

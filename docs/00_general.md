@@ -52,13 +52,14 @@ UI層は接続先（ローカル / WSL / SSH）を一切意識せず、すべて
 ## 3. Cargo Workspace 構成
 
 ```text
-my-editor/
+acpit/
 ├── Cargo.toml                  # Workspace 定義
 └── crates/
+    ├── acpit/                  # Phase 1a ヘッドレス CLI
     ├── protocol/               # Frame, RpcRequest/Response, StreamEvent, Codec (MessagePack)
     ├── host-core/              # コア実行エンジン (ACP, FS, Watcher, Git, PTY)
     ├── bridge/                 # リモート配置用の単一バイナリ (musl静的リンク対象)
-    ├── transport/              # Local / WSL / SSH の接続管理・自動デプロイ・ハンドシェイク
+    ├── transport/              # WorkspaceClient / TerminalSession / Local・Remote 実装・接続管理
     └── app/                    # Markion ベースの UI 本体
 ```
 
@@ -66,9 +67,13 @@ my-editor/
 
 ## 4. 開発ロードマップ
 
-### Phase 1: ローカル完結の骨格づくり
-- Cargo Workspace の構築と `protocol` クレートの基本型定義
-- `host-core` に FS（一覧・読み書き・監視）、Git（status/diff/stage/commit）、PTY（`portable-pty`）を実装
+### Phase 1a: ローカル基盤とヘッドレス CLI
+- 仮想 Cargo workspace を構成する。依存方向は CLI・将来の UI → transport → host-core → protocol。transport も protocol の共通型を使い、将来の bridge は host-core と protocol を利用する。
+- protocol に v1 の型・エラー・上限・コーデック、host-core に FS・Watcher・Git・PTY、transport にクライアント API とローカル実装を置く。ACP は型と Unsupported スタブのみ。
+- CLI で一覧・読み書き・監視・Git・ターミナル・ping を動かし、テストと実機スモークで終了処理まで確認する。UI やリモート接続は完了条件に含めない。
+
+### Phase 1b: Markion ベース UI 統合
+- vendored GPUI の Windows GNU ビルドとモジュール構成を検証し、Markion を別計画で移植する。
 - `LocalWorkspaceClient` を介して Markion ベースの UI と接続し、ローカル環境でエディタ・ファイルツリー・Git・ターミナルが動く状態にする
 
 ### Phase 2: ACPクライアント統合

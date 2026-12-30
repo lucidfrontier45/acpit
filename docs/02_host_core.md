@@ -9,6 +9,7 @@
 ```text
 crates/host-core/src/
 ├── lib.rs          # HostCore 構造体（各マネージャーの統合とイベント発火）
+├── paths.rs       # ワークスペース境界とパス変換
 ├── fs.rs           # ファイル操作 & ファイル監視
 ├── git.rs          # Git 操作ラッパー
 ├── terminal.rs     # PTY マネージャー
@@ -17,40 +18,52 @@ crates/host-core/src/
 
 ---
 
-## 2. File System & Watcher (`fs.rs`)
-- **ディレクトリ走査**: `ignore` クレート（ripgrep ベース）を使用し、`.gitignore` や隠しファイルを考慮した高速なツリー取得を行う。
-- **ファイル読み書き**:
-  - テキストファイル: UTF-8 として読み書き。
-  - バイナリファイル: Markdown 内の画像（PNG/JPEG/SVG等）表示用に生バイト列を返す。
-- **ファイル監視**: `notify`（＋ `notify-debouncer-mini`）を使用。
-  - 変更イベントを一定時間（例: 100ms）デバウンスし、変更されたパスのリストを `StreamEvent::FsChanged` として通知する。
-  - `.git/` や `node_modules/`、`target/` などの大量変更が発生するディレクトリは監視対象から除外する。
+## 2. ワークスペース境界・FS・Watcher
+
+### パス解決（`paths.rs`）
+
+- `HostCore::new(root)` で既存ディレクトリの正規パスを保持する。FS と PTY の cwd には同じ検証を使う。絶対パス、親参照、ドライブ指定、UNC、バックスラッシュを拒否する（InvalidPath）。
+- シンボリックリンク・Windows ジャンクションは解決先がルート自身または配下のときだけ辿る。文字列の前方一致ではなくパス要素で判定する。外部リンクは一覧でリンクとして識別しても、リンク先の走査・読み書き・監視はしない。
+- 新規保存は既存の親まで解決し、配下と確認してから不足するディレクトリを作成する。作成後も親を再確認し、壊れたリンクは未作成ファイル扱いしない。これは誤操作対策であり、並行したリンク差し替えや任意のシェル実行を隔離する仕組みではない。
+
+### ファイル操作（`fs.rs`）
+
+- ブロッキング I/O は spawn_blocking へ。list_dir は ignore の深さ 1、ディレクトリ優先で名前順。隠しファイルを除き、Git リポジトリ内では .gitignore を適用する。
+- [共通上限](./01_protocol.md) を適用し、非 UTF-8 のテキストは InvalidEncoding。保存は内容のサイズ検査をファイル操作より先に行う。
+- 既存の内部リンクはリンク自体でなく解決済みの対象に保存する。対象と同じディレクトリに一時ファイルを排他作成し、全量書き込み、flush、既存の必要な権限・属性の引き継ぎ後に OS 対応のアトミックな置換を行う。失敗時は元ファイルを残し、この呼び出しで作成した一時ファイルだけを清掃する。名前の衝突ではそのファイルに触れず別名で再試行する。Unix では既存ファイルを置き換える間、一時ファイルを umask に関係なく所有者のみの権限で作成し、置換前に既存の権限を適用する。新規ファイルは既定の権限のまま。元ファイルの先行削除や直接上書きには切り替えない。電源断からの復旧やバックアップは対象外。
+
+### ファイル監視
+
+- 最初の subscribe_fs で受信先を登録し、notify + notify-debouncer-mini の起動完了後に返す。起動失敗は呼び出し元に返す。同時購読でも Watcher は一つ。購読者がゼロになっても shutdown までは維持する。
+- 100 ms で集約し、相対パスを FsChanged で broadcast する（容量 1024）。.git、node_modules、target の各ディレクトリは通知対象外。バックエンドが対応する場合は監視登録自体も省き、通知の除外と OS の監視負荷削減を区別する。
+- 監視のオーバーフローは空の paths、受信側の Lagged も全再読込扱い。削除済みのパスも通知できるよう、存在を前提としない。
+
+## 3. Git Engine（`git.rs`）
+
+- Tokio の process::Command で git CLI を直接起動する。ユーザー環境の署名・認証設定を利用し、テスト時のみ隔離する。失敗は Git と診断用 stderr を返す。メッセージは 4096 バイトで文字境界に切り詰める。
+- リポジトリルートと workspace の相対位置を取得する。接頭辞は `rev-parse --show-prefix` の出力から改行だけを除いた生バイトとし、先頭・末尾の空白はディレクトリ名の一部として保持する。パスの内外判定は UTF-8 へ変換せずバイト列同士で比較し、ロス変換による別パスとの同値化を防ぐ。workspace を作業ディレクトリとし、`git --literal-pathspecs` と `--` を併用する。パスは相対要素を検証し、削除済みファイルも扱う。ルートに自動拡張しない。
+- `status --porcelain=v1 -z -uall -- .` の NUL 区切りをパースする。XY とリネーム時の追加パス（新→旧）を読み、リポジトリ基準から workspace 基準に変換。範囲外の旧パスは公開しない。
+- `diff [--cached] -- <path>` は省略時も `-- .` に限定する。出力を上限付きで読み、超過時にはプロセスも回収する。上限は UTF-8 への変換後のバイト数で判定する。`add -- <paths>` は空リストを拒否する。
+- commit 前だけリポジトリ全体の index を検査する。例: `git diff --cached --name-only --no-renames --no-relative --ignore-submodules=none --no-ext-diff --no-textconv --no-color -z` を使い、移動元・移動先の両方を判定する。`--no-relative` で `diff.relative`、`--ignore-submodules=none` で `diff.ignoreSubmodules` と `submodule.<name>.ignore` を打ち消し、範囲外の変更や gitlink がユーザー設定で隠れないようにする。外部 diff や textconv に依存しない。範囲外のステージ済み変更があれば Conflict で拒否し、index は変更しない。なければ通常の `git commit -m <msg>`。アプリ内の stage と検査・commit は直列化し、外部 Git プロセスの同時更新までは保証しない。
+
+## 4. PTY Manager（`terminal.rs`）
+
+- portable-pty と UUID v4 の term_id で複数セッションを管理する。open は spawn_blocking で起動し、既定は CommandBuilder::new_default_prog()。cwd は既定で workspace、cmd は実行ファイルと引数。入力は生バイト、リサイズは master.resize。未知の ID は NotFound。
+- 出力キューを開始前に確保する。専用 reader とタイマー付き集約処理を分離し、4〜8 ms または 16 KiB で flush する。少量出力直後に read がブロックしても発行できるようにする。bounded mpsc の満杯時は読み取りにバックプレッシャーをかける。停止要求は満杯のキューに依存させない。
+- waiter が child.wait() を所有し、close 用の ChildKiller は分離する。ConPTY では master が開いている間は reader の EOF を終了判定に使えない。子終了後も reader を動かしながら master を閉じ、残存データの flush と reader・集約処理の完了を確認する。正常時は最後に一度だけ TermExit を送り、登録を解除する。子の終了通知は一度だけ受信し、close 時に受信済みなら待ち直さない。
+- 終了状態（Completed / Closed / TimedOut）はイベントチャネルを閉じる前に公開する。満杯で Timeout メッセージを送れない場合も、閉じた後に消費者が状態を読める。状態のないクローズを正常終了として扱わない。
+- 固定スリープで排出完了を推定しない。終了処理には期限を設け、排出不能時は強制清掃し Timeout と出力欠落の可能性を伝える。異常終了を正常な EOF に見せない。受信放棄時もブロック中の送信を解除し、子を回収する。
+- Windows のカーソル位置問い合わせ（ESC [ 6 n）への応答は消費者の責務。CLI とテスト用に分割入力対応の CursorReportResponder を共有し、ホストが無条件に自動応答することは避ける。
+
+### 終了と診断
+
+shutdown は冪等。要求後は新規操作（FS 読み書き、Git、購読、PTY の open・入力・リサイズ）を Cancelled で拒み、close 系の回収だけを許す。Watcher の停止、管理下の全 PTY の終了・回収、関連タスクの終了を待つ。最終所有者の Drop は停止要求のみをベストエフォートで行う。ライブラリは tracing で終了・タイムアウト・監視エラーを記録し、ファイル内容・PTY 入出力・環境変数を記録しない。
 
 ---
 
-## 3. Git Engine (`git.rs`)
-- **実装方針**: `libgit2` 等ではなく、実行環境にインストールされている **`git` CLI を子プロセスでラップ**する。
-  - **理由**: リモート環境特有の SSH 鍵設定、GPG 署名、`.gitconfig`、credential helper、submodule との互換性トラブルを回避するため。
-- **主なコマンド**:
-  - `git status --porcelain=v1 -z`: パースしやすく日本語ファイル名でも壊れない出力を取得。
-  - `git diff` / `git diff --cached`: 差分テキストを取得。
-  - `git add -- <paths>` / `git commit -m <msg>`: ステージングとコミット。
+## 5. ACP Agent Runner (`acp.rs`、Phase 2)
 
----
-
-## 4. PTY Manager (`terminal.rs`)
-- **使用クレート**: `portable-pty`（Windows ConPTY / Linux・macOS PTY 両対応）。
-- **セッション管理**: `HashMap<String, PtySession>` で複数のターミナルタブを `term_id`（UUID等）で管理する。
-- **出力のバッチング（Coalescing）**:
-  - PTY の読み込みスレッドから 1 バイトずつイベントを投げると通信オーバーヘッドが肥大化する。
-  - 数ミリ秒（4〜8ms）または 16KB 単位でバッファリングして `StreamEvent::TermOutput` として送出する。
-- **リサイズと終了**:
-  - `TermResize` を受けたら `master.resize(PtySize { rows, cols, .. })` を呼ぶ。
-  - シェル終了時は `StreamEvent::TermExit { term_id, code }` を送信し、マップから削除する。
-
----
-
-## 5. ACP Agent Runner (`acp.rs`)
+Phase 1a は Unsupported を返すスタブのみ。以下は Phase 2 の仕様。
 - **プロセス起動**: 指定されたコマンド・引数・環境変数で ACP エージェントを子プロセス起動し、`stdin` / `stdout`（改行区切り JSON-RPC 2.0）を非同期タスクで監視する。
 - **ログインシェル対応**: リモート環境で `PATH` が通らない問題（`nvm`, `cargo` 等）を防ぐため、必要に応じて `bash -lc "<cmd>"` 等でラップできるオプションを持つ。
 - **リクエストの振り分け（インターセプト）**:
