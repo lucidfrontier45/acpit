@@ -207,7 +207,8 @@ ACP エージェント統合、AI チャット UI、Remote Bridge、WSL・SSH �
 
 ## 4. 想定ディレクトリ構成
 
-Markion の調査結果に応じて確定する。
+アプリ部分は以下の構成とする。vendor/gpui は Markion の同名ディレクトリを
+固定 Git リビジョンから Cargo で参照し、第三者ソースを改変・再ライセンスしない。
 
 ```text
 acpit/
@@ -284,7 +285,38 @@ cargo +nightly fmt
 
 ## 7. Open questions（調査で解決する事項）
 
-計画時点では移植元の実コードは未調査。
+### Phase 1b-1 調査結果と後続フェーズへの反映
+
+調査元: [Markion v0.8.3](https://github.com/willmove/markion/tree/3155bde80ec6a083e502950af6c5bac2fa6a3791)
+（3155bde80ec6a083e502950af6c5bac2fa6a3791）。Edition 2024、アプリの MSRV は 1.100.1。
+ルートがアプリ、crates/* が Typune 由来のライブラリ。ルート自体には依存しない。
+
+- **1b-2**: vendor/gpui/MARKION_PATCH.md 記載の Apache-2.0 版 0.3.0 を使う。
+  gpui（IME 座標・ズーム・クリップボード）、gpui_platform_windows（D3D11、
+  フレーム要求・CF_HTML）、linux/macOS バックエンドと gpui_renderer_wgpu を
+  crates.io の同名依存に上書きし、gpui_platform は公開版を使う。
+  各 LICENSE-APACHE・変更記録を保持し、配布時に同梱する。外部依存はビルドするが
+  workspace の fmt/test 対象にはしない。MSVC 専用 cc 修正は採用しない。
+  Windows GNU の実ビルド・描画をゲートとし、1.101 での成功を 1.100 の証明としない。
+- **1b-3/11**: src/model.rs の ThemeDefinition/ThemeFonts と src/app/mod.rs の
+  ThemePalette、src/ui/icon.rs の AssetSource 方式を抽出。移植時は Willmove の
+  MIT LICENSE (2026) と assets/icons/ui/LICENSE.lucide（ISC、Feather 部分 MIT）
+  を保存・同梱。ロゴ、AI、公開・変換、更新、数式フォントは取り込まない。
+- **1b-4/5/8**: src/storage の直接 I/O や復旧機構を持ち込まず、list_dir、
+  read_text_file、write_text_file、subscribe_fs に置換。空パス一覧・受信遅延は
+  全更新。ディレクトリ作成・削除・移動 API はない。切替時は購読停止と shutdown を待つ。
+- **1b-6**: src/editing.rs、text_util.rs、selection.rs の純粋処理を分離。
+  src/app/editor_element.rs の EntityInputHandler は MarkionApp に結合しているので
+  タブ別の編集状態に接続し直す。UTF-16 と UTF-8 の境界、IME 確定を検証する。
+- **1b-7**: src/parse.rs → model::PreviewBlock → src/app/preview を対象にする。
+  pulldown-cmark 0.13.4 と syntect 5 系を使用。render.rs はエクスポート用なので除外。
+  preview_image.rs の canonicalize/read は相対パス検証と read_binary_file に置換。
+- **1b-9**: git_panel.rs の直接読み書き・同期機能を流用せず、status/diff/stage/commit
+  を使用。Unstage は未定義のため protocol・host-core・transport と契約・テストを追加する。
+- **1b-10**: alacritty_terminal 0.26.0（Apache-2.0、MSRV 1.85）を候補とし、
+  端末状態・ANSI 解析のみ使用。PTY は term_open、応答は既存 CursorReportResponder と照合する。
+
+### 当初の調査項目
 
 - Markion v0.8.3 の正確なモジュール構成
 - vendored GPUI の Windows GNU ビルド可否

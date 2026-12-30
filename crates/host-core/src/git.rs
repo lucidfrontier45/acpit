@@ -262,20 +262,29 @@ impl GitEngine {
 
     /// Stage the given workspace-relative paths.
     pub async fn stage(&self, paths: Vec<String>) -> RpcResult<()> {
+        self.update_index(paths, "add").await
+    }
+
+    /// Path-limited reset never changes the working tree, even before the first commit.
+    pub async fn unstage(&self, paths: Vec<String>) -> RpcResult<()> {
+        self.update_index(paths, "reset").await
+    }
+
+    async fn update_index(&self, paths: Vec<String>, operation: &str) -> RpcResult<()> {
         if paths.is_empty() {
-            return Err(RpcError::invalid_argument("no paths to stage"));
+            return Err(RpcError::invalid_argument("no paths for index update"));
         }
         for path in &paths {
             WorkspacePaths::parse_relative(path)?;
         }
         let _guard = self.ops.lock().await;
-        let mut args: Vec<&str> = vec!["--literal-pathspecs", "add", "--"];
+        let mut args: Vec<&str> = vec!["--literal-pathspecs", operation, "--"];
         for path in &paths {
             args.push(path.as_str());
         }
         let output = self.run(&args).await?;
         if !output.status.success() {
-            return Err(Self::git_error("add", &output.stderr));
+            return Err(Self::git_error(operation, &output.stderr));
         }
         Ok(())
     }

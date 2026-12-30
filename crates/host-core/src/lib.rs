@@ -97,6 +97,11 @@ impl HostCore {
         self.git.stage(paths).await
     }
 
+    pub async fn git_unstage(&self, paths: Vec<String>) -> RpcResult<()> {
+        self.check_running()?;
+        self.git.unstage(paths).await
+    }
+
     pub async fn git_commit(&self, message: &str) -> RpcResult<()> {
         self.check_running()?;
         self.git.commit(message).await

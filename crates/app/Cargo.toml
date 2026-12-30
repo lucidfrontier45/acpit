@@ -1,0 +1,23 @@
+[package]
+name = "acpit-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+acpit-transport.workspace = true
+acpit-protocol.workspace = true
+unicode-segmentation.workspace = true
+pulldown-cmark.workspace = true
+syntect.workspace = true
+percent-encoding.workspace = true
+alacritty_terminal.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros"] }

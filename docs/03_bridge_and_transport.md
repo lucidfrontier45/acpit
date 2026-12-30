@@ -6,6 +6,11 @@
 
 ## クライアント共通契約
 
+Phase 1b では CLI と GPUI が同じローカル実装を利用する。UI の Stage / Unstage は
+`git_stage` / `git_unstage` に workspace 相対パスのリストを渡す。接続先の切り替えは
+購読とタブを破棄し、旧クライアントの `shutdown` 完了後に次のクライアントを開く。
+UI は wire ID や host-core の内部ハンドルを保持しない。
+
 Phase 1a では transport に [WorkspaceClient と TerminalSession](./04_ui_integration.md) を置く。LocalWorkspaceClient は Arc<HostCore> に直接委譲し、シリアライズしない。ping は seq を返し、ACP は Unsupported。shutdown は冪等で、最後の所有者の Drop は停止を要求する。
 
 | 対象 | 配送 | 遅延・終了時の扱い |

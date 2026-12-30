@@ -44,7 +44,7 @@ UI層は接続先（ローカル / WSL / SSH）を一切意識せず、すべて
 ### この構成のメリット
 1. **ローカル実行のオーバーヘッドゼロ**: ローカル時は `host-core` をインプロセスで直接呼び出す。
 2. **コード重複ゼロ**: `bridge` バイナリは `host-core` を `stdio` のRPCに繋ぐだけの薄いラッパーであり、機能追加がローカル・WSL・SSHすべてに自動反映される。
-3. **ライセンスの独立性**: Zed のコード（GPL-3.0）を直接組み込まずクリーンルーム実装することで、Markionのライセンス体系を維持できる。
+3. **ライセンスの分離**: Zed エディタ本体ではなく、Apache-2.0 の GPUI を利用する。Markion 由来の実装（MIT）と Lucide アイコンのライセンスは `crates/app/assets` に保持する。
 4. **低遅延・高信頼**: ファイルI/O・ファイル監視・Git操作・PTY・ACPエージェントのローカル処理をすべてリモート側で完結させ、UIに必要な差分と承認リクエストのみを通信する。
 
 ---
@@ -73,8 +73,8 @@ acpit/
 - CLI で一覧・読み書き・監視・Git・ターミナル・ping を動かし、テストと実機スモークで終了処理まで確認する。UI やリモート接続は完了条件に含めない。
 
 ### Phase 1b: Markion ベース UI 統合
-- vendored GPUI の Windows GNU ビルドとモジュール構成を検証し、Markion を別計画で移植する。
-- `LocalWorkspaceClient` を介して Markion ベースの UI と接続し、ローカル環境でエディタ・ファイルツリー・Git・ターミナルが動く状態にする
+- `acpit-app` は Markion v0.8.3 由来の入力・テーマ・プレビュー処理を使うローカルデスクトップ UI。Windows GNU で検証。ビルドと操作は [UI 層統合](./04_ui_integration.md) を参照。
+- CLI と UI は同じ `LocalWorkspaceClient` 経由で FS・Git・PTY を利用する。WSL、SSH、ACP エージェントは後続フェーズ。
 
 ### Phase 2: ACPクライアント統合
 - `host-core` に ACP エージェントのプロセス管理と JSON-RPC 中継を実装
