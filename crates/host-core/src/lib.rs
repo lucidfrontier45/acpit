@@ -58,38 +58,47 @@ impl HostCore {
     }
 
     pub async fn list_dir(&self, path: &str) -> RpcResult<Vec<FileEntry>> {
+        self.check_running()?;
         fs::list_dir(self.paths.clone(), path.to_string()).await
     }
 
     pub async fn read_text_file(&self, path: &str) -> RpcResult<String> {
+        self.check_running()?;
         fs::read_text_file(self.paths.clone(), path.to_string()).await
     }
 
     pub async fn write_text_file(&self, path: &str, content: &str) -> RpcResult<()> {
+        self.check_running()?;
         fs::write_text_file(self.paths.clone(), path.to_string(), content.to_string()).await
     }
 
     pub async fn read_binary_file(&self, path: &str) -> RpcResult<Vec<u8>> {
+        self.check_running()?;
         fs::read_binary_file(self.paths.clone(), path.to_string()).await
     }
 
     pub async fn subscribe_fs(&self) -> RpcResult<broadcast::Receiver<Vec<String>>> {
+        self.check_running()?;
         self.watcher.subscribe().await
     }
 
     pub async fn git_status(&self) -> RpcResult<Vec<GitFileStatus>> {
+        self.check_running()?;
         self.git.status().await
     }
 
     pub async fn git_diff(&self, path: Option<&str>, staged: bool) -> RpcResult<String> {
+        self.check_running()?;
         self.git.diff(path, staged).await
     }
 
     pub async fn git_stage(&self, paths: Vec<String>) -> RpcResult<()> {
+        self.check_running()?;
         self.git.stage(paths).await
     }
 
     pub async fn git_commit(&self, message: &str) -> RpcResult<()> {
+        self.check_running()?;
         self.git.commit(message).await
     }
 
@@ -105,10 +114,12 @@ impl HostCore {
     }
 
     pub async fn term_input(&self, term_id: &str, data: Vec<u8>) -> RpcResult<()> {
+        self.check_running()?;
         self.terminals.input(term_id, data).await
     }
 
     pub async fn term_resize(&self, term_id: &str, cols: u16, rows: u16) -> RpcResult<()> {
+        self.check_running()?;
         self.terminals.resize(term_id, cols, rows).await
     }
 
@@ -138,6 +149,7 @@ impl HostCore {
         acp::unsupported()
     }
 
+    /// Reject new work once shutdown has been requested; cleanup paths stay exempt.
     fn check_running(&self) -> RpcResult<()> {
         if self.shutdown_requested.load(Ordering::SeqCst) {
             return Err(RpcError::new(ErrorCode::Cancelled, "host is shutting down"));

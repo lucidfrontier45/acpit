@@ -331,6 +331,40 @@ async fn shutdown_is_idempotent_and_stops_new_work() {
             .code,
         ErrorCode::Cancelled
     );
+    // No operation reaches the disk after shutdown.
+    assert_eq!(
+        client
+            .write_text_file("late.txt", "x")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Cancelled
+    );
+    assert!(!dir.path().join("late.txt").exists());
+    assert_eq!(
+        client
+            .git_stage(vec!["late.txt".to_string()])
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(
+        client.read_text_file("late.txt").await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(
+        client.list_dir(".").await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(
+        client.git_status().await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(
+        client.git_commit("late").await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
     // FS channel closes once forwarders are aborted.
     let closed = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -364,6 +398,79 @@ async fn client_drop_requests_shutdown() {
             .code,
         ErrorCode::Cancelled
     );
+    assert_eq!(
+        host.write_text_file("late.txt", "x")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Cancelled
+    );
+    assert!(!dir.path().join("late.txt").exists());
+}
+
+#[tokio::test]
+async fn fs_forwarder_stops_when_its_receivers_are_dropped() {
+    let (source_tx, source_rx) = broadcast::channel::<Vec<String>>(1);
+    let (receiver, handle) = spawn_fs_forwarder(source_rx, 4);
+    assert_eq!(source_tx.receiver_count(), 1);
+    drop(receiver);
+    tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("forwarder should exit once its receiver is dropped")
+        .unwrap();
+    // The host subscription was released with the task.
+    assert_eq!(source_tx.receiver_count(), 0);
+}
+
+#[tokio::test]
+async fn dropping_fs_receivers_releases_host_subscriptions_and_prunes_handles() {
+    let dir = tempdir().unwrap();
+    let (_host, client) = client_at(dir.path());
+    let first = client.subscribe_fs().await.unwrap();
+    let second = client.subscribe_fs().await.unwrap();
+    {
+        let handles = client.forwarders.lock().unwrap();
+        assert_eq!(handles.len(), 2);
+        assert!(handles.iter().all(|handle| !handle.is_finished()));
+    }
+
+    // Dropping the receiver stops its forwarder without any shutdown.
+    drop(first);
+    wait_for_forwarders(&client, 1).await;
+
+    // A new subscription prunes the finished handle instead of accumulating dead ones.
+    let third = client.subscribe_fs().await.unwrap();
+    {
+        let handles = client.forwarders.lock().unwrap();
+        assert_eq!(handles.len(), 2);
+        assert!(handles.iter().all(|handle| !handle.is_finished()));
+    }
+
+    drop(second);
+    drop(third);
+    wait_for_forwarders(&client, 2).await;
+    client.shutdown().await.unwrap();
+}
+
+/// Wait until at least `finished` forwarders of the client have ended.
+async fn wait_for_forwarders(client: &LocalWorkspaceClient, finished: usize) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let count = client
+                .forwarders
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|handle| handle.is_finished())
+                .count();
+            if count >= finished {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("forwarders should stop after their receivers are dropped");
 }
 
 #[tokio::test]

@@ -7,10 +7,11 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use acpit_protocol::ErrorCode;
+use acpit_protocol::{ErrorCode, MAX_GIT_DIFF_SIZE};
 use tempfile::tempdir;
 
 use crate::HostCore;
+use crate::git::GitEngine;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -219,6 +220,143 @@ async fn commit_refuses_staged_changes_outside_workspace() {
 }
 
 #[tokio::test]
+async fn commit_check_is_not_fooled_by_diff_relative_configuration() {
+    let (root, repo) = setup_repo();
+    fs::write(repo.join("outside.txt"), "outside\n").unwrap();
+    commit_all(&repo, "outside");
+    // A user configuration that limits diffs to the current directory would hide the
+    // outside path from a plain inspection.
+    git(&repo, &["config", "diff.relative", "true"]);
+    let sub = repo.join("sub");
+    let host = HostCore::new(&sub).unwrap();
+    let head_before = git(&repo, &["rev-parse", "HEAD"]);
+
+    fs::write(repo.join("outside.txt"), "outside change\n").unwrap();
+    git(&repo, &["add", "outside.txt"]);
+    let plain = Command::new("git")
+        .current_dir(&sub)
+        .args(["diff", "--cached", "--name-only", "--no-renames", "-z"])
+        .output()
+        .unwrap();
+    assert!(
+        plain.stdout.is_empty(),
+        "diff.relative must hide the outside path for this test to be meaningful"
+    );
+
+    let err = host.git_commit("should fail").await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
+    let staged = git(&repo, &["diff", "--cached", "--name-only"]);
+    assert_eq!(staged.trim(), "outside.txt", "index must be untouched");
+    drop(root);
+}
+
+#[tokio::test]
+async fn shutdown_rejects_new_work_without_side_effects() {
+    let root = tempdir().unwrap();
+    let repo = root.path();
+    init_repo(repo);
+    fs::write(repo.join("tracked.txt"), "line1\n").unwrap();
+    commit_all(repo, "initial");
+    let host = HostCore::new(repo).unwrap();
+    host.shutdown().await.unwrap();
+    let head_before = git(repo, &["rev-parse", "HEAD"]);
+
+    // Writes are rejected before anything reaches the disk.
+    assert_eq!(
+        host.write_text_file("new.txt", "x").await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert!(!repo.join("new.txt").exists());
+    assert_eq!(
+        host.write_text_file("tracked.txt", "changed")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("tracked.txt")).unwrap(),
+        "line1\n"
+    );
+
+    // Staging and committing leave the index and HEAD untouched.
+    fs::write(repo.join("other.txt"), "other\n").unwrap();
+    assert_eq!(
+        host.git_stage(vec!["other.txt".to_string()])
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Cancelled
+    );
+    assert!(
+        git(repo, &["diff", "--cached", "--name-only"])
+            .trim()
+            .is_empty()
+    );
+    assert_eq!(
+        host.git_commit("nope").await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(git(repo, &["rev-parse", "HEAD"]), head_before);
+
+    // Every other operation is gated the same way.
+    assert_eq!(
+        host.list_dir(".").await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(
+        host.read_text_file("tracked.txt").await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(
+        host.read_binary_file("tracked.txt").await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(
+        host.subscribe_fs().await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(
+        host.git_status().await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(
+        host.git_diff(None, false).await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(
+        host.term_input("missing", vec![b'x'])
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(
+        host.term_resize("missing", 1, 1).await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert_eq!(
+        host.term_open(80, 24, None, None).await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    // Cleanup paths stay exempt so late closes remain idempotent.
+    assert_eq!(
+        host.term_close("missing").await.unwrap_err().code,
+        ErrorCode::NotFound
+    );
+
+    // The synchronous stop request used by Drop gates the same way.
+    let host = HostCore::new(repo).unwrap();
+    host.request_shutdown_sync();
+    assert_eq!(
+        host.write_text_file("new.txt", "x").await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    assert!(!repo.join("new.txt").exists());
+}
+
+#[tokio::test]
 async fn commit_refuses_staged_rename_out_of_workspace() {
     let (root, repo) = setup_repo();
     fs::write(repo.join("outside.txt"), "outside\n").unwrap();
@@ -242,6 +380,51 @@ async fn diff_over_limit_is_rejected_and_process_reclaimed() {
     let err = host.git_diff(None, false).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::PayloadTooLarge);
     drop(root);
+}
+
+#[tokio::test]
+async fn diff_limit_counts_utf8_bytes_after_lossy_conversion() {
+    let (root, repo) = setup_repo();
+    let host = HostCore::new(&repo).unwrap();
+
+    // Valid UTF-8 of a comparable size is accepted.
+    let text = "a".repeat(3 * 1024 * 1024);
+    fs::write(repo.join("tracked.txt"), &text).unwrap();
+    let diff = host.git_diff(None, false).await.unwrap();
+    assert!(diff.len() > 3 * 1024 * 1024 && diff.len() <= MAX_GIT_DIFF_SIZE);
+
+    // ~3 MiB of raw non-UTF-8 text (no NUL bytes, so Git treats it as text) stays under
+    // the raw limit but expands past it once each invalid byte becomes U+FFFD.
+    let mut raw = Vec::new();
+    while raw.len() < 3 * 1024 * 1024 {
+        raw.extend_from_slice(&[0xFF; 4096]);
+        raw.push(b'\n');
+    }
+    fs::write(repo.join("tracked.txt"), &raw).unwrap();
+    let err = host.git_diff(None, false).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::PayloadTooLarge);
+    drop(root);
+}
+
+#[test]
+fn git_error_truncation_respects_character_boundaries() {
+    // Place a three-byte character across the 4096-byte cut.
+    let prefix = format!("git {} failed: ", "add");
+    let stderr = format!(
+        "{}{}",
+        "a".repeat(4096 - prefix.len() - 2),
+        "日本語".repeat(10)
+    );
+    let err = GitEngine::git_error("add", stderr.as_bytes());
+    assert_eq!(err.code, ErrorCode::Git);
+    assert_eq!(err.message.len(), 4096 - 2);
+    assert!(err.message.starts_with(&prefix));
+
+    // ASCII-only diagnostics are cut exactly at the limit; short ones pass through trimmed.
+    let err = GitEngine::git_error("add", &vec![b'x'; 8192]);
+    assert_eq!(err.message.len(), 4096);
+    let err = GitEngine::git_error("add", b" fatal: boom \n");
+    assert_eq!(err.message, "git add failed: fatal: boom");
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@
 //! PTY manager tests.
 
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -68,6 +69,99 @@ fn shell_args() -> Vec<String> {
 #[cfg(not(windows))]
 fn shell_args() -> Vec<String> {
     vec!["sh".to_string()]
+}
+
+/// Command that prints a line and creates `marker` right before exiting, so the test can
+/// tell when the child has finished without receiving anything.
+#[cfg(windows)]
+fn marker_args(dir: &Path, marker: &str) -> Vec<String> {
+    // Absolute script path: cmd.exe must not depend on cwd lookup for executables.
+    let script = dir.join(format!("{marker}.cmd"));
+    fs::write(
+        &script,
+        format!("@echo off\r\necho stall\r\necho done> {marker}\r\n"),
+    )
+    .unwrap();
+    vec![
+        "cmd.exe".to_string(),
+        "/C".to_string(),
+        script.to_string_lossy().into_owned(),
+    ]
+}
+
+#[cfg(not(windows))]
+fn marker_args(_dir: &Path, marker: &str) -> Vec<String> {
+    vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        format!("echo stall; echo done > {marker}"),
+    ]
+}
+
+async fn wait_for_file(path: &Path) {
+    tokio::time::timeout(WAIT, async {
+        while !path.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("marker file should appear");
+}
+
+/// Consume the first output message and, on Windows, answer the ConPTY cursor request it
+/// carries so the child can proceed. Receiving then stops, leaving the queue to fill up.
+#[cfg(windows)]
+async fn answer_cursor_request_once(
+    host: &Arc<HostCore>,
+    mut handle: TerminalHandle,
+) -> TerminalHandle {
+    let mut responder = CursorReportResponder::new();
+    tokio::time::timeout(WAIT, async {
+        while let Some(TermMessage::Output(data)) = handle.events.recv().await {
+            let responses = responder.feed(&data);
+            if !responses.is_empty() {
+                host.term_input(&handle.term_id, responses)
+                    .await
+                    .expect("cursor response");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("first output should arrive");
+    handle
+}
+
+/// Drain until the host closes the channel and return the finish status as observed at
+/// that very moment.
+async fn drain_until_closed(handle: &mut TerminalHandle) -> Option<TermFinish> {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while handle.events.recv().await.is_some() {}
+        *handle.finish.borrow()
+    })
+    .await
+    .expect("receiver should close")
+}
+
+/// Open a session whose child exits while the event queue is saturated, and wait until the
+/// supervisor has observed the exit (which consumes the exit notification).
+///
+/// With capacity one, the single `stall` line fills the queue once the cursor request has
+/// been consumed, so the supervisor stays blocked on the full queue after the child exits.
+async fn open_exited_session_with_saturated_queue(
+    host: &Arc<HostCore>,
+    dir: &Path,
+    marker: &str,
+) -> TerminalHandle {
+    let handle = host
+        .term_open(80, 24, None, Some(marker_args(dir, marker)))
+        .await
+        .unwrap();
+    #[cfg(windows)]
+    let handle = answer_cursor_request_once(host, handle).await;
+    wait_for_file(&dir.join(marker)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    handle
 }
 
 async fn drain(
@@ -263,19 +357,69 @@ async fn stalled_consumer_triggers_timeout_and_reports_it() {
     .await
     .expect("finish flag must be set");
     assert_eq!(*handle.finish.borrow(), Some(TermFinish::TimedOut));
-    // Buffered messages are still drainable, and the channel closes.
-    tokio::time::timeout(Duration::from_secs(3), async {
+    // Buffered messages are still drainable, and the channel closes with the verdict
+    // already published: the Failed message is dropped by the full queue here, so the
+    // finish status is the only way a resumed consumer can learn about the output loss.
+    let closed_with = tokio::time::timeout(Duration::from_secs(3), async {
         while let Some(message) = handle.events.recv().await {
             match message {
-                TermMessage::Failed { error } => {
-                    assert_eq!(error.code, ErrorCode::Timeout);
-                }
+                TermMessage::Failed { error } => assert_eq!(error.code, ErrorCode::Timeout),
                 TermMessage::Output(_) | TermMessage::Exit { .. } => {}
+            }
+        }
+        *handle.finish.borrow()
+    })
+    .await
+    .expect("receiver should close after forced cleanup");
+    assert_eq!(closed_with, Some(TermFinish::TimedOut));
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn close_after_child_exit_with_saturated_queue_completes_cleanly() {
+    let dir = tempdir().unwrap();
+    let host = Arc::new(HostCore::new(dir.path()).unwrap());
+    // Capacity one keeps the queue full after a single message.
+    host.set_events_capacity(1);
+
+    // Explicit close: the exit notification has already been consumed by the drain loop.
+    let mut handle = open_exited_session_with_saturated_queue(&host, dir.path(), "exited-a").await;
+    let id = handle.term_id.clone();
+    let started = Instant::now();
+    host.term_close(&id).await.expect("close after child exit");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "close took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        drain_until_closed(&mut handle).await,
+        Some(TermFinish::Closed)
+    );
+    assert_eq!(
+        host.term_input(&id, vec![b'x']).await.unwrap_err().code,
+        ErrorCode::NotFound,
+        "session must be removed from the registry"
+    );
+
+    // Drop path: a synchronous close request must reap the session the same way.
+    let mut handle = open_exited_session_with_saturated_queue(&host, dir.path(), "exited-b").await;
+    let id = handle.term_id.clone();
+    host.term_close_sync(&id);
+    tokio::time::timeout(WAIT, async {
+        loop {
+            match host.term_input(&id, vec![b'x']).await {
+                Err(err) if err.code == ErrorCode::NotFound => break,
+                _ => tokio::time::sleep(Duration::from_millis(20)).await,
             }
         }
     })
     .await
-    .expect("receiver should close after forced cleanup");
+    .expect("session should be reaped after a synchronous close request");
+    assert_eq!(
+        drain_until_closed(&mut handle).await,
+        Some(TermFinish::Closed)
+    );
     host.shutdown().await.unwrap();
 }
 

@@ -608,9 +608,12 @@ async fn supervise(
 
     if forced {
         session.request_close();
-        if tokio::time::timeout(cleanup_timeout, &mut exit_rx)
-            .await
-            .is_err()
+        // The drain loop may already have consumed the exit notification; polling the
+        // completed oneshot again would panic, so only wait when the child is outstanding.
+        if exit.is_none()
+            && tokio::time::timeout(cleanup_timeout, &mut exit_rx)
+                .await
+                .is_err()
         {
             tracing::warn!(term_id = %term_id, "terminal child did not exit after kill");
         }
@@ -644,12 +647,15 @@ async fn supervise(
     } else {
         TermFinish::Completed
     };
+    // Publish the outcome before closing the event channel: the Failed message may have
+    // been dropped by a full queue, and consumers consult this value once the channel
+    // closes to tell a clean end from output loss.
+    let _ = session.finish_tx.send_replace(Some(finish));
     drop(chunk_rx);
     drop(events_tx);
     if let Ok(mut map) = sessions.lock() {
         map.remove(&term_id);
     }
-    let _ = session.finish_tx.send_replace(Some(finish));
     let _ = session.done_tx.send_replace(true);
 }
 

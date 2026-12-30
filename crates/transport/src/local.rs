@@ -20,7 +20,7 @@ use crate::{FS_BROADCAST_CAPACITY, FsChanged, spawn_fs_forwarder};
 /// Local workspace client calling HostCore directly without serialization.
 pub struct LocalWorkspaceClient {
     host: Arc<HostCore>,
-    forwarders: Mutex<Vec<JoinHandle<()>>>,
+    pub(crate) forwarders: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl LocalWorkspaceClient {
@@ -74,6 +74,9 @@ impl WorkspaceClient for LocalWorkspaceClient {
         let source = self.host.subscribe_fs().await?;
         let (receiver, handle) = spawn_fs_forwarder(source, FS_BROADCAST_CAPACITY);
         if let Ok(mut handles) = self.forwarders.lock() {
+            // Forwarders end on their own once their receiver is dropped; keep only the
+            // live ones so repeated subscribe/drop cycles do not accumulate handles.
+            handles.retain(|existing| !existing.is_finished());
             handles.push(handle);
         }
         Ok(receiver)

@@ -13,6 +13,9 @@ use tokio::sync::Mutex;
 
 use crate::paths::WorkspacePaths;
 
+/// Upper bound for the diagnostic message carried by a Git error.
+const MAX_GIT_ERROR_MESSAGE_LEN: usize = 4096;
+
 pub struct GitEngine {
     paths: Arc<WorkspacePaths>,
     ops: Mutex<()>,
@@ -40,15 +43,18 @@ impl GitEngine {
             .map_err(|err| RpcError::new(ErrorCode::Git, format!("failed to run git: {err}")))
     }
 
-    fn git_error(operation: &str, stderr: &[u8]) -> RpcError {
+    pub(crate) fn git_error(operation: &str, stderr: &[u8]) -> RpcError {
         let text = String::from_utf8_lossy(stderr);
         let trimmed = text.trim();
         let mut message = format!("git {operation} failed");
         if !trimmed.is_empty() {
             message.push_str(": ");
             message.push_str(trimmed);
-            if message.len() > 4096 {
-                message.truncate(4096);
+            if message.len() > MAX_GIT_ERROR_MESSAGE_LEN {
+                // Diagnostics may contain multi-byte paths or hook output; never cut
+                // through a character.
+                let cut = message.floor_char_boundary(MAX_GIT_ERROR_MESSAGE_LEN);
+                message.truncate(cut);
             }
         }
         RpcError::new(ErrorCode::Git, message)
@@ -220,7 +226,19 @@ impl GitEngine {
         if !status.success() {
             return Err(Self::git_error("diff", &stderr_output));
         }
-        Ok(String::from_utf8_lossy(&output).to_string())
+        // The limit is defined in UTF-8 bytes. Raw output that is not valid UTF-8 grows
+        // when invalid bytes become replacement characters, so measure the converted text.
+        let text = String::from_utf8_lossy(&output).into_owned();
+        if text.len() > MAX_GIT_DIFF_SIZE {
+            return Err(RpcError::new(
+                ErrorCode::PayloadTooLarge,
+                format!(
+                    "git diff output exceeds limit of {} bytes",
+                    MAX_GIT_DIFF_SIZE
+                ),
+            ));
+        }
+        Ok(text)
     }
 
     /// Stage the given workspace-relative paths.
@@ -259,6 +277,9 @@ impl GitEngine {
                 "--cached",
                 "--name-only",
                 "--no-renames",
+                // User configuration (diff.relative) must neither hide paths outside the
+                // workspace nor rewrite the remaining ones relative to the cwd.
+                "--no-relative",
                 "-z",
             ])
             .await?;

@@ -10,6 +10,7 @@ pub use watcher::WatcherManager;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -19,6 +20,9 @@ use ignore::WalkBuilder;
 use crate::paths::{WorkspacePaths, is_link_or_junction};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Temporary names to try before reporting that the target directory has no free name.
+pub(crate) const TEMP_NAME_ATTEMPTS: usize = 64;
 
 fn internal_error(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorCode::Internal, message)
@@ -197,11 +201,31 @@ fn map_file_error(relative: &str, err: std::io::Error) -> RpcError {
 
 /// Write the full content to a temporary file next to the target and atomically replace it.
 ///
-/// On failure the original file is left untouched and the temporary file is removed.
+/// On failure the original file is left untouched and only a temporary file created by
+/// this call is removed. A name that is already taken is never reused or deleted; the
+/// write retries with the next name instead.
 pub(crate) fn write_atomic(target: &Path, data: &[u8]) -> RpcResult<()> {
     let parent = target
         .parent()
         .ok_or_else(|| RpcError::io("write target has no parent directory"))?;
+    write_atomic_with(target, data, || {
+        parent.join(format!(
+            ".acpit-tmp-{}-{}",
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ))
+    })
+}
+
+/// [`write_atomic`] with a caller-supplied temporary name generator (exposed for tests).
+///
+/// Creation happens outside the cleanup scope, so a file this call did not create can
+/// never be removed: an occupied name is skipped without touching the file that holds it.
+pub(crate) fn write_atomic_with(
+    target: &Path,
+    data: &[u8],
+    mut next_temp_path: impl FnMut() -> PathBuf,
+) -> RpcResult<()> {
     let existing = match fs::symlink_metadata(target) {
         Ok(meta) => Some(meta),
         Err(err) if err.kind() == ErrorKind::NotFound => None,
@@ -213,26 +237,71 @@ pub(crate) fn write_atomic(target: &Path, data: &[u8]) -> RpcResult<()> {
     {
         return Err(RpcError::invalid_path("write target is a directory"));
     }
-    let temp_path = parent.join(format!(
-        ".acpit-tmp-{}-{}",
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
+    for _ in 0..TEMP_NAME_ATTEMPTS {
+        let temp_path = next_temp_path();
+        let file = match create_temp_file(&temp_path, existing.is_some()) {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(RpcError::from(err)),
+        };
+        return replace_through(file, &temp_path, target, data, existing.as_ref());
+    }
+    Err(RpcError::io(
+        "no free temporary file name in the target directory",
+    ))
+}
+
+/// Create the temporary file exclusively.
+///
+/// When an existing file is being replaced, the content belongs to the target's mode,
+/// so the temporary starts owner-only regardless of the umask; the intended mode is
+/// applied before the rename. New files keep the platform default.
+pub(crate) fn create_temp_file(temp_path: &Path, replacing: bool) -> std::io::Result<File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(not(windows))]
+    if replacing {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(windows)]
+    let _ = replacing;
+    options.open(temp_path)
+}
+
+/// Write through a temporary file this call created and remove it on failure.
+fn replace_through(
+    mut file: File,
+    temp_path: &Path,
+    target: &Path,
+    data: &[u8],
+    existing: Option<&fs::Metadata>,
+) -> RpcResult<()> {
     let result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create_new(&temp_path)?;
         file.write_all(data)?;
         file.flush()?;
         drop(file);
-        #[cfg(not(windows))]
-        if let Some(meta) = &existing {
-            fs::set_permissions(&temp_path, meta.permissions())?;
-        }
-        replace_file(&temp_path, target, existing.as_ref())
+        prepare_replacement(temp_path, existing)?;
+        replace_file(temp_path, target, existing)
     })();
     if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
+        let _ = fs::remove_file(temp_path);
     }
     result.map_err(RpcError::from)
+}
+
+/// Apply the intended final permissions before the replacement becomes visible.
+#[cfg(not(windows))]
+fn prepare_replacement(temp_path: &Path, existing: Option<&fs::Metadata>) -> std::io::Result<()> {
+    if let Some(meta) = existing {
+        fs::set_permissions(temp_path, meta.permissions())?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn prepare_replacement(_temp_path: &Path, _existing: Option<&fs::Metadata>) -> std::io::Result<()> {
+    Ok(())
 }
 
 #[cfg(not(windows))]

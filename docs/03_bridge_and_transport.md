@@ -10,7 +10,7 @@ Phase 1a では transport に [WorkspaceClient と TerminalSession](./04_ui_inte
 
 | 対象 | 配送 | 遅延・終了時の扱い |
 |---|---|---|
-| FS | 初回購読で起動、broadcast | Lagged または空の paths で全再読込 |
+| FS | 初回購読で起動、broadcast | Lagged または空の paths で全再読込。受信側の Drop で転送タスクを終了しホスト側の購読を解放する |
 | PTY | セッション別 bounded mpsc | 順序維持・バックプレッシャー。出力排出後に Exit |
 | ACP（Phase 2） | 専用 bounded mpsc | 暗黙に破棄せず、配送不能を呼び出し元に伝える |
 

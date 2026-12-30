@@ -83,23 +83,27 @@ impl TerminalSession {
     ///
     /// Output is delivered in order. On normal exit Exit is the final event and the
     /// following call returns Ok(None). Drain failures and disconnects return Err.
+    ///
+    /// The host publishes the finish status before it closes the event channel, so a
+    /// closed channel always has a verdict: a timed-out drain is reported even when the
+    /// Failed message itself was dropped by a full queue.
     pub async fn recv(&self) -> RpcResult<Option<TerminalEvent>> {
         let mut receiver = self.events.lock().await;
         match receiver.recv().await {
             Some(TermMessage::Output(data)) => Ok(Some(TerminalEvent::Output(data))),
             Some(TermMessage::Exit { code }) => Ok(Some(TerminalEvent::Exit { code })),
             Some(TermMessage::Failed { error }) => Err(error),
-            None => {
-                let finish = *self.finish.borrow();
-                if matches!(finish, Some(TermFinish::TimedOut)) {
-                    Err(RpcError::new(
-                        ErrorCode::Timeout,
-                        "terminal output drain timed out; output may be incomplete",
-                    ))
-                } else {
-                    Ok(None)
-                }
-            }
+            None => match *self.finish.borrow() {
+                Some(TermFinish::TimedOut) => Err(RpcError::new(
+                    ErrorCode::Timeout,
+                    "terminal output drain timed out; output may be incomplete",
+                )),
+                Some(TermFinish::Completed | TermFinish::Closed) => Ok(None),
+                None => Err(RpcError::new(
+                    ErrorCode::Cancelled,
+                    "terminal session ended without a result",
+                )),
+            },
         }
     }
 

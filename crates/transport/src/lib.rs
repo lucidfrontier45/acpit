@@ -34,7 +34,9 @@ pub const FS_BROADCAST_CAPACITY: usize = 1024;
 
 /// Forward host watcher paths into a client-facing FS broadcast channel.
 ///
-/// Host-side lag is converted into an empty path list (full reload).
+/// Host-side lag is converted into an empty path list (full reload). The task ends as
+/// soon as the last client receiver is dropped, releasing its host subscription, or when
+/// the host channel closes.
 pub(crate) fn spawn_fs_forwarder(
     mut source: broadcast::Receiver<Vec<String>>,
     capacity: usize,
@@ -42,13 +44,16 @@ pub(crate) fn spawn_fs_forwarder(
     let (sender, receiver) = broadcast::channel::<FsChanged>(capacity);
     let handle = tokio::spawn(async move {
         loop {
-            let change = match source.recv().await {
-                Ok(paths) => FsChanged { paths },
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    tracing::warn!(skipped, "fs subscription lagged; requesting full reload");
-                    FsChanged { paths: Vec::new() }
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
+            let change = tokio::select! {
+                _ = sender.closed() => break,
+                change = source.recv() => match change {
+                    Ok(paths) => FsChanged { paths },
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "fs subscription lagged; requesting full reload");
+                        FsChanged { paths: Vec::new() }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
             };
             let _ = sender.send(change);
         }

@@ -9,7 +9,12 @@ use std::sync::Arc;
 use acpit_protocol::{ErrorCode, MAX_BINARY_SIZE, MAX_TEXT_SIZE};
 use tempfile::tempdir;
 
-use crate::fs::{list_dir, read_binary_file, read_text_file, write_atomic, write_text_file};
+#[cfg(unix)]
+use crate::fs::create_temp_file;
+use crate::fs::{
+    TEMP_NAME_ATTEMPTS, list_dir, read_binary_file, read_text_file, write_atomic,
+    write_atomic_with, write_text_file,
+};
 use crate::paths::WorkspacePaths;
 
 fn workspace() -> (tempfile::TempDir, Arc<WorkspacePaths>) {
@@ -229,6 +234,89 @@ async fn replacement_preserves_permissions() {
     let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o640);
     assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn temporary_files_start_owner_only_when_replacing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, _paths) = workspace();
+
+    // A file holding existing private content must never be group/world readable, even
+    // under a permissive umask.
+    let replacing = dir.path().join(".acpit-tmp-replacing");
+    create_temp_file(&replacing, true).unwrap();
+    let mode = fs::metadata(&replacing).unwrap().permissions().mode();
+    assert_eq!(
+        mode & 0o077,
+        0,
+        "temporary for an existing file leaked access"
+    );
+
+    // New files keep the platform default so they match what a plain create would produce.
+    let reference = dir.path().join("reference.txt");
+    fs::write(&reference, "x").unwrap();
+    let expected = fs::metadata(&reference).unwrap().permissions().mode() & 0o777;
+    let creating = dir.path().join(".acpit-tmp-creating");
+    create_temp_file(&creating, false).unwrap();
+    let mode = fs::metadata(&creating).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, expected);
+
+    // Existing private content stays private after a replacement round trip.
+    let (dir, paths) = workspace();
+    let file = dir.path().join("secret.txt");
+    fs::write(&file, "old").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    write_text_file(paths.clone(), "secret.txt".to_string(), "new".to_string())
+        .await
+        .unwrap();
+    let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn temp_name_collision_never_touches_the_occupying_file() {
+    let (dir, _paths) = workspace();
+    let target = dir.path().join("target.txt");
+    fs::write(&target, "original").unwrap();
+    let stale = dir.path().join(".acpit-tmp-stale");
+    fs::write(&stale, "keep me").unwrap();
+
+    let mut attempts = 0;
+    let err = write_atomic_with(&target, b"new", || {
+        attempts += 1;
+        stale.clone()
+    })
+    .expect_err("an occupied temporary name must not be reused");
+    assert_eq!(err.code, ErrorCode::Io);
+    assert_eq!(attempts, TEMP_NAME_ATTEMPTS);
+    assert_eq!(fs::read_to_string(&stale).unwrap(), "keep me");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+}
+
+#[test]
+fn temp_name_collision_retries_with_the_next_name() {
+    let (dir, _paths) = workspace();
+    let target = dir.path().join("target.txt");
+    fs::write(&target, "original").unwrap();
+    let stale = dir.path().join(".acpit-tmp-stale");
+    fs::write(&stale, "keep me").unwrap();
+    let fresh = dir.path().join(".acpit-tmp-fresh");
+
+    let mut calls = 0;
+    write_atomic_with(&target, b"new", || {
+        calls += 1;
+        if calls == 1 {
+            stale.clone()
+        } else {
+            fresh.clone()
+        }
+    })
+    .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(fs::read_to_string(&stale).unwrap(), "keep me");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+    assert!(!fresh.exists(), "temporary file left behind");
 }
 
 #[cfg(windows)]
