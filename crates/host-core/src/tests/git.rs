@@ -59,6 +59,29 @@ fn setup_repo() -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 #[tokio::test]
+async fn unstage_before_initial_commit_preserves_files_and_outside_index() {
+    let root = tempdir().unwrap();
+    init_repo(root.path());
+    let sub = root.path().join("sub");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join("inside.txt"), "keep me").unwrap();
+    fs::write(root.path().join("outside.txt"), "outside").unwrap();
+    git(root.path(), &["add", "-A"]);
+    let host = HostCore::new(&sub).unwrap();
+    assert_eq!(
+        host.git_unstage(vec![]).await.unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+    host.git_unstage(vec!["inside.txt".into()]).await.unwrap();
+    assert_eq!(git(root.path(), &["ls-files"]).trim(), "outside.txt");
+    assert_eq!(
+        fs::read_to_string(sub.join("inside.txt")).unwrap(),
+        "keep me"
+    );
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn status_reports_added_modified_deleted_and_renamed() {
     let (root, repo) = setup_repo();
     let host = HostCore::new(&repo).unwrap();

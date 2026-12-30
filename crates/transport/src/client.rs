@@ -28,6 +28,7 @@ pub trait WorkspaceClient: Send + Sync {
     async fn git_status(&self) -> RpcResult<Vec<GitFileStatus>>;
     async fn git_diff(&self, path: Option<&str>, staged: bool) -> RpcResult<String>;
     async fn git_stage(&self, paths: Vec<String>) -> RpcResult<()>;
+    async fn git_unstage(&self, paths: Vec<String>) -> RpcResult<()>;
     async fn git_commit(&self, message: &str) -> RpcResult<()>;
 
     // Terminal

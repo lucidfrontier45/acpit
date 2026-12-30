@@ -190,6 +190,21 @@ async fn git_delegation_works_end_to_end() {
         .unwrap();
     let staged = client.git_diff(None, true).await.unwrap();
     assert!(staged.contains("two"));
+    client
+        .git_unstage(vec!["tracked.txt".into()])
+        .await
+        .unwrap();
+    assert!(!client.git_diff(None, true).await.unwrap().contains("two"));
+    assert!(client.git_diff(None, false).await.unwrap().contains("two"));
+    assert_eq!(
+        client
+            .git_unstage(vec!["../outside".into()])
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidPath
+    );
+    client.git_stage(vec!["tracked.txt".into()]).await.unwrap();
     client.git_commit("transport commit").await.unwrap();
     assert!(client.git_status().await.unwrap().is_empty());
     let err = client.git_stage(vec![]).await.unwrap_err();

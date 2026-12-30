@@ -68,7 +68,7 @@ pub enum Frame {
 |---|---|---|
 | **Bridge制御** | `Ping { seq }`, `InitWorkspace { root }` | `Pong { seq }`, `Ok` |
 | **File System** | `ListDir { path }`, `ReadTextFile { path }`, `WriteTextFile { path, content }`, `ReadBinaryFile { path }` | `DirEntries(Vec<FileEntry>)`, `TextContent(String)`, `Ok`, `BinaryContent(Vec<u8>)` |
-| **Git** | `GitStatus`, `GitDiff { path, staged }`, `GitStage { paths }`, `GitCommit { message }` | `GitStatus(Vec<GitFileStatus>)`, `GitDiff(String)`, `Ok` |
+| **Git** | `GitStatus`, `GitDiff { path, staged }`, `GitStage { paths }`, `GitUnstage { paths }`, `GitCommit { message }` | `GitStatus(Vec<GitFileStatus>)`, `GitDiff(String)`, `Ok` |
 | **Terminal** | `TermOpen { cols, rows, cwd, cmd }`, `TermResize { term_id, cols, rows }`, `TermClose { term_id }` | `TermOpened { term_id }`, `Ok` |
 | **ACP** | `AcpSpawn { command, args, env }`, `AcpStop` | `Ok` |
 

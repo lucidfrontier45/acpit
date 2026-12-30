@@ -128,6 +128,9 @@ pub enum RpcRequest {
     GitStage {
         paths: Vec<String>,
     },
+    GitUnstage {
+        paths: Vec<String>,
+    },
     GitCommit {
         message: String,
     },

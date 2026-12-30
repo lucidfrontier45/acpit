@@ -110,6 +110,10 @@ impl WorkspaceClient for LocalWorkspaceClient {
         self.host.git_stage(paths).await
     }
 
+    async fn git_unstage(&self, paths: Vec<String>) -> RpcResult<()> {
+        self.host.git_unstage(paths).await
+    }
+
     async fn git_commit(&self, message: &str) -> RpcResult<()> {
         self.host.git_commit(message).await
     }

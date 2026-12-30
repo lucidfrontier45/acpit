@@ -44,6 +44,9 @@ fn all_requests() -> Vec<RpcRequest> {
         RpcRequest::GitStage {
             paths: vec!["a.txt".to_string()],
         },
+        RpcRequest::GitUnstage {
+            paths: vec!["a.txt".to_string()],
+        },
         RpcRequest::GitCommit {
             message: "msg".to_string(),
         },

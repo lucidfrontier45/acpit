@@ -40,6 +40,8 @@ crates/host-core/src/
 
 ## 3. Git Engine（`git.rs`）
 
+- Unstage は Stage と同じ相対パス検証・排他制御を使う。空リストは拒否し、`git --literal-pathspecs reset -- <paths>` で指定範囲の index だけを戻す。初回 commit 前も作業ファイルを残し、workspace 外の index は変更しない。
+
 - Tokio の process::Command で git CLI を直接起動する。ユーザー環境の署名・認証設定を利用し、テスト時のみ隔離する。失敗は Git と診断用 stderr を返す。メッセージは 4096 バイトで文字境界に切り詰める。
 - リポジトリルートと workspace の相対位置を取得する。接頭辞は `rev-parse --show-prefix` の出力から改行だけを除いた生バイトとし、先頭・末尾の空白はディレクトリ名の一部として保持する。パスの内外判定は UTF-8 へ変換せずバイト列同士で比較し、ロス変換による別パスとの同値化を防ぐ。workspace を作業ディレクトリとし、`git --literal-pathspecs` と `--` を併用する。パスは相対要素を検証し、削除済みファイルも扱う。ルートに自動拡張しない。
 - `status --porcelain=v1 -z -uall -- .` の NUL 区切りをパースする。XY とリネーム時の追加パス（新→旧）を読み、リポジトリ基準から workspace 基準に変換。範囲外の旧パスは公開しない。
