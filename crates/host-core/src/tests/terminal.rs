@@ -447,6 +447,78 @@ async fn cwd_is_validated_and_applied() {
     host.shutdown().await.unwrap();
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn closing_session_terminates_descendant_processes() {
+    fn process_alive(pid: u32) -> bool {
+        let filter = format!("PID eq {pid}");
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", &filter, "/FO", "CSV", "/NH"])
+            .output()
+            .expect("run tasklist");
+        String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    let dir = tempdir().unwrap();
+    let script = dir.path().join("spawn_child.ps1");
+    let pid_file = dir.path().join("child.pid");
+    fs::write(
+        &script,
+        format!(
+            "$PID | Set-Content -Path '{}'; Start-Sleep -Seconds 60",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    let host = Arc::new(HostCore::new(dir.path()).unwrap());
+    let args = vec![
+        "cmd.exe".to_string(),
+        "/C".to_string(),
+        "powershell.exe".to_string(),
+        "-NoProfile".to_string(),
+        "-ExecutionPolicy".to_string(),
+        "Bypass".to_string(),
+        "-File".to_string(),
+        script.to_string_lossy().into_owned(),
+    ];
+    let mut handle = host.term_open(80, 24, None, Some(args)).await.unwrap();
+    let mut responder = CursorReportResponder::new();
+    tokio::time::timeout(WAIT, async {
+        while !pid_file.exists() {
+            match tokio::time::timeout(Duration::from_millis(100), handle.events.recv()).await {
+                Ok(Some(TermMessage::Output(data))) => {
+                    let responses = responder.feed(&data);
+                    if !responses.is_empty() {
+                        host.term_input(&handle.term_id, responses)
+                            .await
+                            .expect("cursor response");
+                    }
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("terminal closed before child started"),
+                Err(_) => {}
+            }
+        }
+    })
+    .await
+    .expect("descendant process should start");
+    let pid: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(process_alive(pid), "descendant {pid} should be running");
+    host.term_close(&handle.term_id).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while process_alive(pid) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("descendant process should be terminated with the session");
+    host.shutdown().await.unwrap();
+}
+
 #[test]
 fn cursor_report_responder_handles_split_and_repeated_requests() {
     let mut responder = CursorReportResponder::new();

@@ -58,17 +58,155 @@ struct WaitOutcome {
     code: Option<i32>,
 }
 
+/// OS-level grouping for the PTY child so that termination reaches descendants too.
+///
+/// On Windows the child is placed in a job object with KILL_ON_JOB_CLOSE. Killing
+/// only the direct child leaves grandchildren (for example a CLI launched from the
+/// interactive shell) alive after the session ends.
+struct ProcessJob {
+    #[cfg(windows)]
+    handle: Option<std::os::windows::io::OwnedHandle>,
+}
+
+impl ProcessJob {
+    #[cfg(windows)]
+    fn attach(child: &(dyn Child + Send + Sync)) -> Self {
+        use std::ffi::c_void;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+
+        #[repr(C)]
+        struct BasicLimitInformation {
+            per_process_user_time_limit: i64,
+            per_job_user_time_limit: i64,
+            limit_flags: u32,
+            minimum_working_set_size: usize,
+            maximum_working_set_size: usize,
+            active_process_limit: u32,
+            affinity: usize,
+            priority_class: u32,
+            scheduling_class: u32,
+        }
+
+        #[repr(C)]
+        struct IoCounters {
+            read_operation_count: u64,
+            write_operation_count: u64,
+            other_operation_count: u64,
+            read_transfer_count: u64,
+            write_transfer_count: u64,
+            other_transfer_count: u64,
+        }
+
+        #[repr(C)]
+        struct ExtendedLimitInformation {
+            basic_limit_information: BasicLimitInformation,
+            io_info: IoCounters,
+            process_memory_limit: usize,
+            job_memory_limit: usize,
+            peak_process_memory_used: usize,
+            peak_job_memory_used: usize,
+        }
+
+        type Handle = *mut c_void;
+        const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+        const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+
+        unsafe extern "system" {
+            fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
+            fn SetInformationJobObject(
+                job: Handle,
+                class: i32,
+                info: *mut c_void,
+                length: u32,
+            ) -> i32;
+            fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        }
+
+        let Some(process) = child.as_raw_handle() else {
+            return Self { handle: None };
+        };
+        // SAFETY: Passing null attributes/name and a zeroed structure is valid per the
+        // Win32 contract; the returned handle is owned by OwnedHandle and closed once.
+        let raw = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+        if raw.is_null() {
+            tracing::warn!(
+                error = %std::io::Error::last_os_error(),
+                "failed to create terminal job object"
+            );
+            return Self { handle: None };
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw as RawHandle) };
+
+        let mut info: ExtendedLimitInformation = unsafe { std::mem::zeroed() };
+        info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let info_ptr = (&raw mut info).cast::<c_void>();
+        let info_len = std::mem::size_of::<ExtendedLimitInformation>() as u32;
+        // SAFETY: info is a valid extended limit information structure for the call.
+        let configured = unsafe {
+            SetInformationJobObject(
+                handle.as_raw_handle().cast(),
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                info_ptr,
+                info_len,
+            )
+        };
+        if configured == 0 {
+            tracing::warn!(
+                error = %std::io::Error::last_os_error(),
+                "failed to configure terminal job object"
+            );
+            return Self { handle: None };
+        }
+        // SAFETY: Both handles are valid and owned; the process handle is only borrowed.
+        let assigned =
+            unsafe { AssignProcessToJobObject(handle.as_raw_handle().cast(), process.cast()) };
+        if assigned == 0 {
+            tracing::warn!(
+                error = %std::io::Error::last_os_error(),
+                "failed to assign terminal child to job object"
+            );
+            return Self { handle: None };
+        }
+        Self {
+            handle: Some(handle),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn attach(_child: &(dyn Child + Send + Sync)) -> Self {
+        Self {}
+    }
+
+    fn terminate(&self) {
+        #[cfg(windows)]
+        if let Some(handle) = self.handle.as_ref() {
+            use std::os::windows::io::AsRawHandle;
+
+            type Handle = *mut std::ffi::c_void;
+            unsafe extern "system" {
+                fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
+            }
+            // SAFETY: The job handle is valid and owned by this ProcessJob.
+            unsafe {
+                TerminateJobObject(handle.as_raw_handle().cast(), 1);
+            }
+        }
+    }
+}
+
 struct Spawned {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     reader: Box<dyn Read + Send>,
     child: Box<dyn Child + Send + Sync>,
+    job: ProcessJob,
 }
 
 struct Session {
     writer: Mutex<Box<dyn Write + Send>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    job: ProcessJob,
     close_tx: watch::Sender<bool>,
     done_tx: watch::Sender<bool>,
     finish_tx: watch::Sender<Option<TermFinish>>,
@@ -77,6 +215,7 @@ struct Session {
 impl Session {
     fn request_close(&self) {
         self.close_tx.send_replace(true);
+        self.job.terminate();
         if let Ok(mut killer) = self.killer.lock() {
             let _ = killer.kill();
         }
@@ -176,14 +315,9 @@ impl TerminalManager {
                 None => CommandBuilder::new_default_prog(),
             };
             builder.cwd(crate::paths::child_path(&dir));
-            let child = pair.slave.spawn_command(builder).map_err(|err| {
-                RpcError::new(
-                    ErrorCode::Terminal,
-                    format!("failed to spawn terminal process: {err}"),
-                )
-            })?;
-            drop(pair.slave);
             let master = pair.master;
+            // Clone the reader and take the writer before spawning so a setup failure
+            // cannot leave an unreferenced child process running.
             let reader = master.try_clone_reader().map_err(|err| {
                 RpcError::new(
                     ErrorCode::Terminal,
@@ -196,11 +330,20 @@ impl TerminalManager {
                     format!("failed to take pty writer: {err}"),
                 )
             })?;
+            let child = pair.slave.spawn_command(builder).map_err(|err| {
+                RpcError::new(
+                    ErrorCode::Terminal,
+                    format!("failed to spawn terminal process: {err}"),
+                )
+            })?;
+            drop(pair.slave);
+            let job = ProcessJob::attach(child.as_ref());
             Ok(Spawned {
                 master,
                 writer,
                 reader,
                 child,
+                job,
             })
         })
         .await
@@ -213,6 +356,7 @@ impl TerminalManager {
             writer,
             reader,
             mut child,
+            job,
         } = spawned;
         let killer = child.clone_killer();
         let (exit_tx, exit_rx) = oneshot::channel();
@@ -223,6 +367,7 @@ impl TerminalManager {
             writer: Mutex::new(writer),
             master: Mutex::new(Some(master)),
             killer: Mutex::new(killer),
+            job,
             close_tx,
             done_tx,
             finish_tx,
@@ -257,7 +402,9 @@ impl TerminalManager {
                 }
             });
         if let Err(err) = reader_result {
+            session.request_close();
             let _ = child.kill();
+            let _ = child.wait();
             return Err(RpcError::new(
                 ErrorCode::Terminal,
                 format!("failed to start pty reader thread: {err}"),
@@ -265,9 +412,16 @@ impl TerminalManager {
         }
 
         let waiter_name = format!("acpit-pty-waiter-{term_id}");
+        // Hand the child through a slot so a failed thread spawn can still reap it.
+        let child_slot = Arc::new(Mutex::new(Some(child)));
+        let waiter_child = child_slot.clone();
         let waiter_result = std::thread::Builder::new()
             .name(waiter_name)
             .spawn(move || {
+                let Some(mut child) = waiter_child.lock().ok().and_then(|mut slot| slot.take())
+                else {
+                    return;
+                };
                 let outcome = match child.wait() {
                     Ok(status) => WaitOutcome {
                         code: if status.signal().is_some() {
@@ -285,6 +439,10 @@ impl TerminalManager {
             });
         if let Err(err) = waiter_result {
             session.request_close();
+            if let Some(mut child) = child_slot.lock().ok().and_then(|mut slot| slot.take()) {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
             return Err(RpcError::new(
                 ErrorCode::Terminal,
                 format!("failed to start pty waiter thread: {err}"),
