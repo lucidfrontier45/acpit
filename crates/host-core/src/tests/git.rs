@@ -11,7 +11,7 @@ use acpit_protocol::{ErrorCode, MAX_GIT_DIFF_SIZE};
 use tempfile::tempdir;
 
 use crate::HostCore;
-use crate::git::GitEngine;
+use crate::git::{GitEngine, strip_line_ending};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -249,6 +249,151 @@ async fn commit_check_is_not_fooled_by_diff_relative_configuration() {
     let staged = git(&repo, &["diff", "--cached", "--name-only"]);
     assert_eq!(staged.trim(), "outside.txt", "index must be untouched");
     drop(root);
+}
+
+#[tokio::test]
+async fn commit_check_lists_staged_gitlinks_regardless_of_configuration() {
+    let (root, repo) = setup_repo();
+    // A gitlink at the repository root, outside the workspace, staged via the index so no
+    // submodule checkout is needed.
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let sha = head.trim();
+    git(
+        &repo,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{sha},other"),
+        ],
+    );
+    // Both the generic and the per-submodule setting would hide it from the inspection.
+    git(&repo, &["config", "diff.ignoreSubmodules", "all"]);
+    git(&repo, &["config", "submodule.other.ignore", "all"]);
+    let sub = repo.join("sub");
+    let host = HostCore::new(&sub).unwrap();
+    let head_before = git(&repo, &["rev-parse", "HEAD"]);
+
+    fs::write(sub.join("inside.txt"), "inside change\n").unwrap();
+    host.git_stage(vec!["inside.txt".to_string()])
+        .await
+        .unwrap();
+    let plain = Command::new("git")
+        .current_dir(&sub)
+        .args([
+            "diff",
+            "--cached",
+            "--name-only",
+            "--no-renames",
+            "--no-relative",
+            "-z",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !plain
+            .stdout
+            .split(|byte| *byte == 0)
+            .any(|token| token == b"other"),
+        "the configuration must hide the gitlink for this test to be meaningful"
+    );
+
+    let err = host.git_commit("should fail").await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
+    let staged = git(
+        &repo,
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--ignore-submodules=none",
+        ],
+    );
+    let staged: Vec<&str> = staged.lines().collect();
+    assert!(staged.contains(&"sub/inside.txt"), "index: {staged:?}");
+    assert!(staged.contains(&"other"), "index: {staged:?}");
+    drop(root);
+}
+
+#[tokio::test]
+async fn commit_check_keeps_leading_whitespace_in_the_workspace_prefix() {
+    let root = tempdir().unwrap();
+    let repo = root.path();
+    init_repo(repo);
+    // Sibling directories whose names differ only in leading whitespace.
+    let spaced = repo.join(" sub");
+    let sibling = repo.join("sub");
+    fs::create_dir_all(&spaced).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+    fs::write(spaced.join("inside.txt"), "inside\n").unwrap();
+    fs::write(sibling.join("outside.txt"), "outside\n").unwrap();
+    commit_all(repo, "initial");
+    let host = HostCore::new(&spaced).unwrap();
+    let head_before = git(repo, &["rev-parse", "HEAD"]);
+
+    // Git reports the prefix with its leading space; the guard must not trim it.
+    let prefix = Command::new("git")
+        .current_dir(&spaced)
+        .args(["rev-parse", "--show-prefix"])
+        .output()
+        .unwrap();
+    assert_eq!(prefix.stdout, b" sub/\n");
+
+    // Only the sibling's file is staged: it is outside the workspace.
+    fs::write(sibling.join("outside.txt"), "outside change\n").unwrap();
+    git(repo, &["add", "sub/outside.txt"]);
+    let err = host.git_commit("should fail").await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert_eq!(git(repo, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(
+        git(repo, &["diff", "--cached", "--name-only"]).trim(),
+        "sub/outside.txt",
+        "index must be untouched"
+    );
+
+    // Status classifies by the same prefix: the workspace file is inside, the sibling is not.
+    fs::write(spaced.join("inside.txt"), "inside change\n").unwrap();
+    let status = host.git_status().await.unwrap();
+    let paths: Vec<&str> = status.iter().map(|entry| entry.path.as_str()).collect();
+    assert_eq!(paths, vec!["inside.txt"]);
+    drop(root);
+}
+
+#[test]
+fn workspace_prefix_helpers_compare_raw_bytes() {
+    // Whitespace-only differences are significant, unlike with lossy string trimming.
+    assert_eq!(
+        GitEngine::strip_workspace_prefix(b" sub/", b" sub/inside.txt"),
+        Some(&b"inside.txt"[..])
+    );
+    assert_eq!(
+        GitEngine::strip_workspace_prefix(b" sub/", b"sub/outside.txt"),
+        None
+    );
+    assert_eq!(GitEngine::strip_workspace_prefix(b"sub/", b"sub"), None);
+    // Distinct invalid byte sequences alias under lossy UTF-8 but not as raw bytes.
+    assert_eq!(
+        GitEngine::strip_workspace_prefix(b"\xffsub/", b"\xffsub/inside.txt"),
+        Some(&b"inside.txt"[..])
+    );
+    assert_eq!(
+        GitEngine::strip_workspace_prefix(b"\xffsub/", b"\xfesub/outside.txt"),
+        None
+    );
+    // Repository root workspace: every path is inside.
+    assert_eq!(
+        GitEngine::strip_workspace_prefix(b"", b"anything/at/all"),
+        Some(&b"anything/at/all"[..])
+    );
+
+    assert_eq!(strip_line_ending(b"sub/\n"), b"sub/");
+    assert_eq!(strip_line_ending(b" sub/\n"), b" sub/");
+    assert_eq!(strip_line_ending(b"sub/\r\n"), b"sub/");
+    assert_eq!(strip_line_ending(b"\n"), b"");
+    // A CR that belongs to the name (before the separator) is kept.
+    assert_eq!(strip_line_ending(b"a\r/\n"), b"a\r/");
+    assert_eq!(strip_line_ending(b"sub/"), b"sub/");
 }
 
 #[tokio::test]

@@ -16,6 +16,17 @@ use crate::paths::WorkspacePaths;
 /// Upper bound for the diagnostic message carried by a Git error.
 const MAX_GIT_ERROR_MESSAGE_LEN: usize = 4096;
 
+/// Remove one trailing LF or CRLF and nothing else.
+pub(crate) fn strip_line_ending(mut out: &[u8]) -> &[u8] {
+    if let Some(rest) = out.strip_suffix(b"\n") {
+        out = rest;
+        if let Some(rest) = out.strip_suffix(b"\r") {
+            out = rest;
+        }
+    }
+    out
+}
+
 pub struct GitEngine {
     paths: Arc<WorkspacePaths>,
     ops: Mutex<()>,
@@ -60,21 +71,31 @@ impl GitEngine {
         RpcError::new(ErrorCode::Git, message)
     }
 
-    async fn repo_prefix(&self) -> RpcResult<String> {
+    /// Repository-relative prefix of the workspace, as the raw bytes Git reported them.
+    ///
+    /// Only the line ending is removed: directory names may begin or end with whitespace,
+    /// and trimming would alias the workspace with a sibling directory.
+    async fn repo_prefix(&self) -> RpcResult<Vec<u8>> {
         let output = self.run(&["rev-parse", "--show-prefix"]).await?;
         if !output.status.success() {
             return Err(Self::git_error("rev-parse", &output.stderr));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        Ok(strip_line_ending(&output.stdout).to_vec())
     }
 
-    fn to_workspace_path(prefix: &str, repo_relative: &str) -> Option<String> {
+    /// Translate a repository-relative path into workspace-relative bytes.
+    ///
+    /// Both sides are compared as raw bytes in Git's path encoding. Converting either side
+    /// lossily to UTF-8 would alias distinct paths and could let an outside path pass as
+    /// inside.
+    pub(crate) fn strip_workspace_prefix<'a>(
+        prefix: &[u8],
+        repo_relative: &'a [u8],
+    ) -> Option<&'a [u8]> {
         if prefix.is_empty() {
-            return Some(repo_relative.to_string());
+            return Some(repo_relative);
         }
-        repo_relative
-            .strip_prefix(prefix)
-            .map(|rest| rest.to_string())
+        repo_relative.strip_prefix(prefix)
     }
 
     /// Working tree status limited to the workspace, workspace-relative paths.
@@ -111,8 +132,8 @@ impl GitEngine {
             }
             let x = token[0] as char;
             let y = token[1] as char;
-            let new_repo_path = String::from_utf8_lossy(&token[3..]).to_string();
-            let mut original_repo_path = None;
+            let new_repo_path = &token[3..];
+            let mut original_repo_path: Option<&[u8]> = None;
             if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
                 if index >= tokens.len() {
                     return Err(RpcError::new(
@@ -120,21 +141,19 @@ impl GitEngine {
                         "missing rename source in porcelain status",
                     ));
                 }
-                original_repo_path = Some(String::from_utf8_lossy(tokens[index]).to_string());
+                original_repo_path = Some(tokens[index]);
                 index += 1;
             }
-            let Some(new_rel) = Self::to_workspace_path(&prefix, &new_repo_path) else {
+            // Categorise by raw bytes; convert only for display.
+            let Some(new_rel) = Self::strip_workspace_prefix(&prefix, new_repo_path) else {
                 continue;
             };
-            let original_path = original_repo_path.and_then(|old| {
-                if new_rel.is_empty() {
-                    None
-                } else {
-                    Self::to_workspace_path(&prefix, &old)
-                }
-            });
+            let original_path = original_repo_path
+                .filter(|_| !new_rel.is_empty())
+                .and_then(|old| Self::strip_workspace_prefix(&prefix, old))
+                .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
             result.push(GitFileStatus {
-                path: new_rel,
+                path: String::from_utf8_lossy(new_rel).into_owned(),
                 index: x,
                 worktree: y,
                 original_path,
@@ -277,9 +296,16 @@ impl GitEngine {
                 "--cached",
                 "--name-only",
                 "--no-renames",
-                // User configuration (diff.relative) must neither hide paths outside the
-                // workspace nor rewrite the remaining ones relative to the cwd.
+                // User configuration must neither hide paths outside the workspace nor
+                // rewrite the remaining ones relative to the cwd.
                 "--no-relative",
+                // Staged gitlinks have to be listed even when diff.ignoreSubmodules or
+                // submodule.<name>.ignore would suppress them.
+                "--ignore-submodules=none",
+                // The inspection must not depend on external programs or attributes.
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
                 "-z",
             ])
             .await?;
@@ -290,8 +316,7 @@ impl GitEngine {
             if token.is_empty() {
                 continue;
             }
-            let repo_path = String::from_utf8_lossy(token);
-            if Self::to_workspace_path(&prefix, &repo_path).is_none() {
+            if Self::strip_workspace_prefix(&prefix, token).is_none() {
                 return Err(RpcError::new(
                     ErrorCode::Conflict,
                     "staged changes outside the workspace must be resolved before committing",

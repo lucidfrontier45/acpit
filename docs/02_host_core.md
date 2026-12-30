@@ -41,10 +41,10 @@ crates/host-core/src/
 ## 3. Git Engine（`git.rs`）
 
 - Tokio の process::Command で git CLI を直接起動する。ユーザー環境の署名・認証設定を利用し、テスト時のみ隔離する。失敗は Git と診断用 stderr を返す。メッセージは 4096 バイトで文字境界に切り詰める。
-- リポジトリルートと workspace の相対位置を取得する。workspace を作業ディレクトリとし、`git --literal-pathspecs` と `--` を併用する。パスは相対要素を検証し、削除済みファイルも扱う。ルートに自動拡張しない。
+- リポジトリルートと workspace の相対位置を取得する。接頭辞は `rev-parse --show-prefix` の出力から改行だけを除いた生バイトとし、先頭・末尾の空白はディレクトリ名の一部として保持する。パスの内外判定は UTF-8 へ変換せずバイト列同士で比較し、ロス変換による別パスとの同値化を防ぐ。workspace を作業ディレクトリとし、`git --literal-pathspecs` と `--` を併用する。パスは相対要素を検証し、削除済みファイルも扱う。ルートに自動拡張しない。
 - `status --porcelain=v1 -z -uall -- .` の NUL 区切りをパースする。XY とリネーム時の追加パス（新→旧）を読み、リポジトリ基準から workspace 基準に変換。範囲外の旧パスは公開しない。
 - `diff [--cached] -- <path>` は省略時も `-- .` に限定する。出力を上限付きで読み、超過時にはプロセスも回収する。上限は UTF-8 への変換後のバイト数で判定する。`add -- <paths>` は空リストを拒否する。
-- commit 前だけリポジトリ全体の index を検査する。例: `git diff --cached --name-only --no-renames --no-relative -z` を使い、移動元・移動先の両方を判定する。`--no-relative` でユーザー設定の `diff.relative` を打ち消し、範囲外の変更が隠れないようにする。範囲外のステージ済み変更があれば Conflict で拒否し、index は変更しない。なければ通常の `git commit -m <msg>`。アプリ内の stage と検査・commit は直列化し、外部 Git プロセスの同時更新までは保証しない。
+- commit 前だけリポジトリ全体の index を検査する。例: `git diff --cached --name-only --no-renames --no-relative --ignore-submodules=none --no-ext-diff --no-textconv --no-color -z` を使い、移動元・移動先の両方を判定する。`--no-relative` で `diff.relative`、`--ignore-submodules=none` で `diff.ignoreSubmodules` と `submodule.<name>.ignore` を打ち消し、範囲外の変更や gitlink がユーザー設定で隠れないようにする。外部 diff や textconv に依存しない。範囲外のステージ済み変更があれば Conflict で拒否し、index は変更しない。なければ通常の `git commit -m <msg>`。アプリ内の stage と検査・commit は直列化し、外部 Git プロセスの同時更新までは保証しない。
 
 ## 4. PTY Manager（`terminal.rs`）
 
