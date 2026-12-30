@@ -3,7 +3,7 @@
 
 mod documents;
 mod explorer;
-mod git;
+pub(crate) mod git;
 
 use crate::workspace::{self, Client, Connection};
 use gpui::{App, Context, FocusHandle, KeyBinding, Task, Window, actions, div, prelude::*, px};
@@ -48,6 +48,15 @@ pub fn bind_keys(cx: &mut App) {
         binding(cx, "secondary-shift-j", NewShell),
         KeyBinding::new("ctrl-tab", NextTab, None),
     ]);
+}
+
+pub(crate) fn remove_console<T>(consoles: &mut Vec<T>, active: usize, removed: usize) -> usize {
+    consoles.remove(removed);
+    if removed < active {
+        active - 1
+    } else {
+        active.min(consoles.len().saturating_sub(1))
+    }
 }
 
 pub struct Workspace {
@@ -436,7 +445,7 @@ impl Render for Workspace {
                         .find(|doc| doc.editor == editor)
                         .map(|doc| &mut doc.preview)
                 });
-                preview = Some(doc.preview.render(p));
+                preview = Some(doc.preview.render(p, &self.tabs[self.active]));
             }
         }
         let main = div()
@@ -532,10 +541,11 @@ impl Render for Workspace {
                                         .child(div().id(("end", i)).child(icon("x")).on_click(
                                             cx.listener(move |app, _, window, cx| {
                                                 cx.stop_propagation();
-                                                app.consoles.remove(i);
-                                                app.console = app
-                                                    .console
-                                                    .min(app.consoles.len().saturating_sub(1));
+                                                app.console = remove_console(
+                                                    &mut app.consoles,
+                                                    app.console,
+                                                    i,
+                                                );
                                                 app.focus_console(window, cx);
                                                 if app.consoles.is_empty() {
                                                     app.focus_editor = true;

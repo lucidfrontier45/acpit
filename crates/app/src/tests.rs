@@ -6,6 +6,69 @@ use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
 #[test]
+fn closing_an_earlier_shell_preserves_the_active_session() {
+    let mut shells = vec!["A", "B", "C"];
+    let active = crate::app::remove_console(&mut shells, 1, 0);
+    assert_eq!(shells[active], "B");
+    let active = crate::app::remove_console(&mut shells, active, 0);
+    assert_eq!(shells[active], "C");
+    assert_eq!(crate::app::remove_console(&mut shells, active, 0), 0);
+}
+
+#[tokio::test]
+async fn staging_edited_rename_leaves_old_path_alone() {
+    use crate::app::git::index_paths;
+    assert_eq!(index_paths("new", Some("old"), 'C'), ["new"]);
+    for recreate in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let result = std::process::Command::new("git")
+                .arg("--no-pager")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            result.stdout
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.path().join("old"), "original").unwrap();
+        git(&["add", "old"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-qm",
+            "base",
+        ]);
+        git(&["mv", "old", "new"]);
+        std::fs::write(dir.path().join("new"), "edited").unwrap();
+        if recreate {
+            std::fs::write(dir.path().join("old"), "unrelated").unwrap();
+        }
+        let client = replace(None, Some(dir.path().into()))
+            .await
+            .unwrap()
+            .unwrap()
+            .client;
+        let status = client.git_status().await.unwrap();
+        let file = status.iter().find(|f| f.path == "new").unwrap();
+        let paths = |code| index_paths(&file.path, file.original_path.as_deref(), code);
+        assert_eq!(paths(file.index), ["new", "old"]);
+        client.git_stage(paths(file.worktree)).await.unwrap();
+        assert_eq!(git(&["ls-files"]), b"new\n");
+        assert_eq!(git(&["show", ":new"]), b"edited");
+        client.shutdown().await.unwrap();
+    }
+}
+
+#[test]
 fn edits_during_reads_and_own_save_notifications_are_safe() {
     use crate::workspace::{DiskChange::*, disk_change};
     assert_eq!(disk_change("base", "base", "new"), Reload);

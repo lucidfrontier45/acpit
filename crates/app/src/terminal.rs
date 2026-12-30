@@ -51,25 +51,46 @@ async fn drive(
     output: mpsc::Sender<Vec<u8>>,
 ) -> Result<String, acpit_protocol::RpcError> {
     let session = client.term_open(size.0, size.1, None, None).await?;
-    let result = async {
-        loop {
-            tokio::select! {
-                cmd = commands.recv() => match cmd {
-                    None => break,
-                    Some(Command::Write(bytes)) => session.input(bytes).await?,
-                    Some(Command::Resize(size)) => session.resize(size.0, size.1).await?,
-                },
-                event = session.recv() => match event? {
-                    Some(TerminalEvent::Output(data)) => if output.send(data).await.is_err() { break; },
-                    Some(TerminalEvent::Exit { code }) => return Ok(code.map_or_else(|| "Exit".into(), |c| format!("Exit: {c}"))),
-                    None => break,
-                },
+    // Keep ordered input independent of output draining and tab cancellation.
+    let input = async {
+        while let Some(command) = commands.recv().await {
+            match command {
+                Command::Write(bytes) => session.input(bytes).await?,
+                Command::Resize(size) => session.resize(size.0, size.1).await?,
             }
         }
         Ok("Closed".into())
-    }.await;
+    };
+    let result = pump(&session, &output, input).await;
     session.close().await?;
     result
+}
+
+async fn pump(
+    session: &acpit_transport::TerminalSession,
+    output: &mpsc::Sender<Vec<u8>>,
+    input: impl Future<Output = acpit_protocol::RpcResult<String>>,
+) -> acpit_protocol::RpcResult<String> {
+    let drain = async {
+        while let Some(event) = session.recv().await? {
+            match event {
+                TerminalEvent::Output(data) => {
+                    if output.send(data).await.is_err() {
+                        break;
+                    }
+                }
+                TerminalEvent::Exit { code } => {
+                    return Ok(code.map_or_else(|| "Exit".into(), |c| format!("Exit: {c}")));
+                }
+            }
+        }
+        Ok("Closed".into())
+    };
+    tokio::select! {
+        _ = output.closed() => Ok("Closed".into()),
+        result = input => result,
+        result = drain => result,
+    }
 }
 
 pub struct Console {

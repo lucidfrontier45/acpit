@@ -26,6 +26,38 @@ fn split_cursor_request_uses_current_position_once() {
 }
 
 #[tokio::test]
+async fn closing_output_cancels_a_blocked_writer() {
+    let root = tempfile::tempdir().unwrap();
+    let connection = crate::workspace::replace(None, Some(root.path().to_owned()))
+        .await
+        .unwrap()
+        .unwrap();
+    let session = connection
+        .client
+        .term_open(80, 25, None, None)
+        .await
+        .unwrap();
+    let (tx, output) = mpsc::channel(1);
+    let (started, writing) = tokio::sync::oneshot::channel();
+    let blocked = async {
+        started.send(()).unwrap();
+        std::future::pending().await
+    };
+    let close = async {
+        writing.await.unwrap();
+        drop(output);
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let (result, ()) = tokio::join!(super::pump(&session, &tx, blocked), close);
+        assert_eq!(result.unwrap(), "Closed");
+        session.close().await.unwrap();
+    })
+    .await
+    .unwrap();
+    connection.client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn dropping_terminal_tab_closes_actor_while_shell_is_running() {
     let root = tempfile::tempdir().unwrap();
     let connection = crate::workspace::replace(None, Some(root.path().to_owned()))

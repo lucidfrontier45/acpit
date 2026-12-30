@@ -44,7 +44,7 @@ impl Workspace {
             return;
         };
         for (path, doc) in self.tabs.iter().skip(1).zip(&mut self.files) {
-            doc.preview.invalidate(path, paths);
+            doc.preview.invalidate(paths);
             if !paths.is_empty()
                 && !paths
                     .iter()

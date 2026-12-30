@@ -19,6 +19,16 @@ pub(super) struct GitPanel {
     message: Option<Entity<Editor>>,
 }
 
+pub(crate) fn index_paths(path: &str, original: Option<&str>, code: char) -> Vec<String> {
+    let mut paths = vec![path.to_owned()];
+    if code == 'R'
+        && let Some(old) = original
+    {
+        paths.push(old.to_owned());
+    }
+    paths
+}
+
 enum Operation {
     Stage(Vec<String>),
     Unstage(Vec<String>),
@@ -66,12 +76,15 @@ impl Workspace {
             return;
         };
         self.git.busy = true;
-        let commit = matches!(&op, Operation::Commit(_));
+        let submitted = match &op {
+            Operation::Commit(message) => Some(message.clone()),
+            _ => None,
+        };
         let job = tokio::spawn(async move {
             match op {
                 Operation::Stage(paths) => client.git_stage(paths).await,
                 Operation::Unstage(paths) => client.git_unstage(paths).await,
-                Operation::Commit(msg) => client.git_commit(&msg).await,
+                Operation::Commit(msg) => client.git_commit(msg.trim()).await,
             }
         });
         cx.notify();
@@ -85,8 +98,12 @@ impl Workspace {
                 app.git.diff_job = None;
                 app.git.diff = None;
                 match result {
-                    Ok(()) if commit => {
-                        app.git.message = None;
+                    Ok(()) if submitted.is_some() => {
+                        if app.git.message.as_ref().map(|e| e.read(cx).text())
+                            == submitted.as_deref()
+                        {
+                            app.git.message = None;
+                        }
                         app.notify_user("Committed".into(), cx);
                     }
                     Ok(()) => {}
@@ -162,8 +179,8 @@ impl Workspace {
                         "Commit staged"
                     })
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        let msg = editor.read(cx).text().trim().to_string();
-                        if msg.is_empty() {
+                        let msg = editor.read(cx).text().to_owned();
+                        if msg.trim().is_empty() {
                             app.notify_user("Enter a commit message".into(), cx);
                         } else {
                             app.git_operation(Operation::Commit(msg), cx);
@@ -182,10 +199,7 @@ impl Workspace {
                     continue;
                 }
                 let path = file.path.clone();
-                let mut paths = vec![path.clone()];
-                if let Some(old) = &file.original_path {
-                    paths.push(old.clone());
-                }
+                let paths = index_paths(&path, file.original_path.as_deref(), code);
                 let id = 2 * i + usize::from(staged);
                 panel = panel.child(
                     div()

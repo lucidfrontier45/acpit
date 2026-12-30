@@ -204,23 +204,85 @@ pub(crate) fn local_image(document: &str, url: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+const IMAGE_BUDGET: usize = 64 * 1024 * 1024;
+type Images = HashMap<String, Option<(Arc<Image>, usize)>>;
+
+async fn load_images(
+    path: &str,
+    blocks: &[PreviewBlock],
+    cache: Images,
+    client: Client,
+    mut remaining: usize,
+) -> Images {
+    let mut images = Images::new();
+    for block in blocks {
+        let PreviewBlock::Image(url) = block else {
+            continue;
+        };
+        let Some(key) = local_image(path, url) else {
+            continue;
+        };
+        if images.contains_key(&key) {
+            continue;
+        }
+        let format = match key
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "png" => ImageFormat::Png,
+            "jpg" | "jpeg" => ImageFormat::Jpeg,
+            "webp" => ImageFormat::Webp,
+            "gif" => ImageFormat::Gif,
+            _ => continue,
+        };
+        // Keep rejected keys for watcher invalidation, but retry them when the source changes.
+        let image = if remaining == 0 {
+            None
+        } else if let Some(Some(cached)) = cache.get(&key) {
+            Some(cached.clone())
+        } else {
+            let client = client.clone();
+            let name = key.clone();
+            tokio::spawn(async move {
+                let bytes = client.read_binary_file(&name).await.ok()?;
+                let len = bytes.len();
+                (len <= remaining).then(|| (Arc::new(Image::from_bytes(format, bytes)), len))
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        let image = image.filter(|(_, len)| *len <= remaining);
+        if let Some((_, len)) = &image {
+            remaining -= len;
+        }
+        images.insert(key, image);
+    }
+    images
+}
+
+#[cfg(test)]
+#[path = "tests/markdown.rs"]
+mod tests;
+
 #[derive(Default)]
 pub struct Preview {
     source: Option<String>,
     blocks: Vec<PreviewBlock>,
-    images: HashMap<String, Option<Arc<Image>>>,
+    images: Images,
     pending: Option<Task<()>>,
 }
 
 impl Preview {
-    pub fn invalidate(&mut self, path: &str, changes: &[String]) {
-        let affected = |url: &str| {
-            local_image(path, url).is_some_and(|key| {
-                changes.is_empty()
-                    || changes
-                        .iter()
-                        .any(|p| key.eq_ignore_ascii_case(p) || key.starts_with(&format!("{p}/")))
-            })
+    pub fn invalidate(&mut self, changes: &[String]) {
+        let affected = |key: &str| {
+            changes.is_empty()
+                || changes
+                    .iter()
+                    .any(|p| key.eq_ignore_ascii_case(p) || key.starts_with(&format!("{p}/")))
         };
         if changes.is_empty()
             || self.images.keys().any(|url| affected(url))
@@ -251,47 +313,7 @@ impl Preview {
                 .await;
             let parsed = tokio::task::spawn_blocking(move || parse(&source)).await;
             let Ok(blocks) = parsed else { return };
-            let mut images = HashMap::new();
-            for block in &blocks {
-                let PreviewBlock::Image(url) = block else {
-                    continue;
-                };
-                if images.contains_key(url) {
-                    continue;
-                }
-                if let Some(cached) = cache.get(url) {
-                    images.insert(url.clone(), cached.clone());
-                    continue;
-                }
-                let Some(key) = local_image(&path, url) else {
-                    continue;
-                };
-                let format = match key
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "png" => ImageFormat::Png,
-                    "jpg" | "jpeg" => ImageFormat::Jpeg,
-                    "webp" => ImageFormat::Webp,
-                    "gif" => ImageFormat::Gif,
-                    _ => continue,
-                };
-                let client = client.clone();
-                let image = tokio::spawn(async move {
-                    client
-                        .read_binary_file(&key)
-                        .await
-                        .ok()
-                        .map(|bytes| Arc::new(Image::from_bytes(format, bytes)))
-                })
-                .await
-                .ok()
-                .flatten();
-                images.insert(url.clone(), image);
-            }
+            let images = load_images(&path, &blocks, cache, client, IMAGE_BUDGET).await;
             let _ = this.update(cx, |app, cx| {
                 if let Some(preview) = locate(app) {
                     preview.blocks = blocks;
@@ -302,7 +324,7 @@ impl Preview {
         }));
     }
 
-    pub fn render(&self, p: Palette) -> AnyElement {
+    pub fn render(&self, p: Palette, path: &str) -> AnyElement {
         let mut id = 0;
         let mut span = |s: &RichText| {
             id += 1;
@@ -351,7 +373,9 @@ impl Preview {
                         .child(span(code)),
                     PreviewBlock::Image(url) => {
                         let fallback = format!("Image unavailable: {url}");
-                        if let Some(Some(image)) = self.images.get(url) {
+                        if let Some(Some((image, _))) =
+                            local_image(path, url).and_then(|key| self.images.get(&key))
+                        {
                             div().mb_3().child(
                                 img(image.clone())
                                     .max_w_full()
