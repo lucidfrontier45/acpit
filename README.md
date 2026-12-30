@@ -57,6 +57,59 @@ Instead of relying on slow SFTP transfers or ad-hoc SSH commands, `acpit` adopts
 
 ---
 
+## Building on Windows
+
+The UI (`acpit-app`) uses GPUI's D3D11 renderer, whose build script compiles HLSL shaders with **`fxc.exe`** from the Windows SDK. This requirement applies to both `x86_64-pc-windows-gnu` and `x86_64-pc-windows-msvc` targets; without it the build fails with `Failed to find the Windows SDK`.
+
+Required files (they must sit in the same directory):
+
+- `fxc.exe` — the HLSL compiler shipped with the Windows SDK (`C:\Program Files (x86)\Windows Kits\10\bin\<version>\x64\`)
+- `d3dcompiler_47.dll` — the same SDK directory, loaded by `fxc.exe`
+
+### Setup
+
+1. Install the [Windows SDK](https://developer.microsoft.com/windows/downloads/windows-sdk/) (`winget install Microsoft.WindowsSDK`), or extract the [`Microsoft.Windows.SDK.CPP`](https://www.nuget.org/packages/Microsoft.Windows.SDK.CPP) NuGet package (`c/bin/<version>/x64/`).
+2. If the SDK is installed in the standard location it is auto-detected via the registry. Otherwise point `GPUI_FXC_PATH` at `fxc.exe`:
+
+   ```powershell
+   $env:GPUI_FXC_PATH = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe'
+   cargo build
+   ```
+
+   The build script only checks `GPUI_FXC_PATH` and the registered Windows SDK location — **having the directory on `PATH` is not enough**. Any directory works as long as `fxc.exe` and `d3dcompiler_47.dll` are together, e.g. a copy extracted from the NuGet package:
+
+   ```powershell
+   Invoke-WebRequest 'https://www.nuget.org/api/v2/package/Microsoft.Windows.SDK.CPP/10.0.26100.1742' -OutFile sdk.zip
+   Expand-Archive sdk.zip -DestinationPath sdk
+   New-Item -ItemType Directory -Force D:\bin
+   Copy-Item sdk\c\bin\10.0.26100.0\x64\fxc.exe, sdk\c\bin\10.0.26100.0\x64\d3dcompiler_47.dll D:\bin\
+   ```
+
+   To avoid setting the variable in every shell, persist it as a user environment variable:
+
+   ```powershell
+   setx GPUI_FXC_PATH "D:\bin\fxc.exe"   # takes effect in new terminals
+   ```
+
+   or put it in a local `.cargo/config.toml` in the repository root (machine-specific; do not commit it):
+
+   ```toml
+   [env]
+   GPUI_FXC_PATH = "D:/bin/fxc.exe"
+   ```
+
+   Do not commit `fxc.exe` itself: it is Microsoft's redistributable-restricted binary.
+
+The MSVC toolchain normally already includes the Windows SDK via Visual Studio Build Tools; with the GNU toolchain (MinGW) the SDK is not otherwise required, so `fxc.exe` must be provided separately. The CLI alone can be built without it:
+
+```sh
+cargo build -p acpit
+```
+
+See [UI Integration](docs/04_ui_integration.md) for details.
+
+---
+
 ## License & Usage Policy
 
 This project is licensed under the **[MIT + No Capture License (`MITNC-1.1`)](LICENSE)**.
