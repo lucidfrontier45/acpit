@@ -18,12 +18,7 @@ pub enum TerminalEvent {
     Exit { code: Option<i32> },
 }
 
-/// Events delivered by the ACP subscription (Phase 2).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AcpEvent {
-    Message(String),
-    Exited { code: Option<i32> },
-}
+pub use acpit_host_core::acp::AcpEvent;
 
 /// Handle to a single terminal session. The wire term id stays private.
 pub struct TerminalSession {
@@ -93,7 +88,8 @@ impl TerminalSession {
             Some(TermMessage::Output(data)) => Ok(Some(TerminalEvent::Output(data))),
             Some(TermMessage::Exit { code }) => Ok(Some(TerminalEvent::Exit { code })),
             Some(TermMessage::Failed { error }) => Err(error),
-            None => match *self.finish.borrow() {
+            None => match self.finish.borrow().clone() {
+                Some(TermFinish::ReadFailed(error)) => Err(error),
                 Some(TermFinish::TimedOut) => Err(RpcError::new(
                     ErrorCode::Timeout,
                     "terminal output drain timed out; output may be incomplete",

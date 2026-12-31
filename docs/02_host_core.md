@@ -53,7 +53,7 @@ crates/host-core/src/
 - portable-pty と UUID v4 の term_id で複数セッションを管理する。open は spawn_blocking で起動し、既定は CommandBuilder::new_default_prog()。cwd は既定で workspace、cmd は実行ファイルと引数。入力は生バイト、リサイズは master.resize。未知の ID は NotFound。
 - 出力キューを開始前に確保する。専用 reader とタイマー付き集約処理を分離し、4〜8 ms または 16 KiB で flush する。少量出力直後に read がブロックしても発行できるようにする。bounded mpsc の満杯時は読み取りにバックプレッシャーをかける。停止要求は満杯のキューに依存させない。
 - waiter が child.wait() を所有し、close 用の ChildKiller は分離する。ConPTY では master が開いている間は reader の EOF を終了判定に使えない。子終了後も reader を動かしながら master を閉じ、残存データの flush と reader・集約処理の完了を確認する。正常時は最後に一度だけ TermExit を送り、登録を解除する。子の終了通知は一度だけ受信し、close 時に受信済みなら待ち直さない。
-- 終了状態（Completed / Closed / TimedOut）はイベントチャネルを閉じる前に公開する。満杯で Timeout メッセージを送れない場合も、閉じた後に消費者が状態を読める。状態のないクローズを正常終了として扱わない。
+- 終了状態（Completed / Closed / TimedOut / ReadFailed）はイベントチャネルを閉じる前に公開する。読み取りエラーは通常の EOF と区別し、TermExit の代わりに Failed を通知する。満杯で Failed を送れない場合も、閉じた後に消費者が ReadFailed の元のエラーや TimedOut を取得できる。状態のないクローズを正常終了として扱わない。
 - 固定スリープで排出完了を推定しない。終了処理には期限を設け、排出不能時は強制清掃し Timeout と出力欠落の可能性を伝える。異常終了を正常な EOF に見せない。受信放棄時もブロック中の送信を解除し、子を回収する。
 - Windows のカーソル位置問い合わせ（ESC [ 6 n）への応答は消費者の責務。CLI とテスト用に分割入力対応の CursorReportResponder を共有し、ホストが無条件に自動応答することは避ける。
 
@@ -65,7 +65,17 @@ shutdown は冪等。要求後は新規操作（FS 読み書き、Git、購読�
 
 ## 5. ACP Agent Runner (`acp.rs`、Phase 2)
 
-Phase 1a は Unsupported を返すスタブのみ。以下は Phase 2 の仕様。
+FS の行指定は 1 起点。terminal/create は引数・環境変数・cwd を既存 PTY Manager に渡す。エージェントごとに最大 16 個の端末を所有し、出力履歴は末尾 1 MiB（指定時は最大 4 MiB）。terminal/output は切り詰めと終了状態を通知する。wait_for_exit は入出力を止めずに待つ。kill 後も release までは結果を参照できる。ConPTY のカーソル位置問い合わせはホストが応答する。出力の読み取り失敗や排出タイムアウトは正常終了と区別し、terminal/output と terminal/wait_for_exit にエラーを返す。
+
+Phase 2 の設計。ACP v1 は公式 Rust SDK 5.10.0 のスキーマ（agent-client-protocol-schema 1.26.1）を利用する。SDK 標準の行読み込みは改行まで無制限に確保し、不正 UTF-8 を置換するため、stdio は Tokio で上限付き・厳密な UTF-8 として扱う。
+
+- 1 workspace に同時に 1 プロセス。既定は command = pi-bolt、args = [--acp]、追加 env は空、cwd は workspace root。引数は配列で渡し、暗黙にシェルを通さない。環境変数の値やプロンプトをログに出さない。
+- Unix ではエージェントを専用プロセスグループで起動し、CLI の Ctrl+C を直接受けないようにする。終了時に同じグループの子孫も停止する。
+- 逆方向要求への応答は有界送信キューに登録し、実際の書き込み完了を待たず stdout の読み取りを再開する。書き込み失敗は監督タスクが通知する。
+- stderr は stdout と別に排出する。停止・購読切断・workspace 終了時には承認待ちと関連 PTY を解放し、子プロセスの終了を回収する。
+- pi-bolt 1.12.0 で initialize（protocolVersion 1）、session/new、session/update を確認。loadSession、画像・埋め込みコンテキスト、MCP HTTP、session list/resume/close/delete/fork を広告。これらはクライアント側 FS・terminal の利用や承認要求の保証ではない。
+- ホストに委譲された処理には workspace 境界を適用する。エージェント自身の直接操作はこの制限や承認 UI の対象外であり、プロセスのサンドボックスではない。
+
 - **プロセス起動**: 指定されたコマンド・引数・環境変数で ACP エージェントを子プロセス起動し、`stdin` / `stdout`（改行区切り JSON-RPC 2.0）を非同期タスクで監視する。
 - **ログインシェル対応**: リモート環境で `PATH` が通らない問題（`nvm`, `cargo` 等）を防ぐため、必要に応じて `bash -lc "<cmd>"` 等でラップできるオプションを持つ。
 - **リクエストの振り分け（インターセプト）**:

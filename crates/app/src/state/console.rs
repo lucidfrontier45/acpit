@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 
 pub(crate) struct Console {
     pub id: u64,
+    pub agent: Option<String>,
     grid: TerminalModel,
     rows: std::cell::OnceCell<Vec<std::rc::Rc<rune::GridRow>>>,
     wheel_remainder: f32,
@@ -22,6 +23,7 @@ impl Console {
         Self {
             id,
             grid,
+            agent: None,
             rows: Default::default(),
             wheel_remainder: 0.,
             exit: None,
@@ -96,6 +98,27 @@ pub(crate) fn key_input(event: &KeyEvent) -> KeyInput {
 }
 
 impl AppState {
+    pub(crate) fn agent_output(&mut self, id: &str, data: &[u8]) {
+        if self.chat.dismissed_terminals.contains(id) {
+            return;
+        }
+        let index = self
+            .shells
+            .iter()
+            .position(|shell| shell.agent.as_deref() == Some(id))
+            .unwrap_or_else(|| {
+                self.sequence += 1;
+                let (tx, _) = mpsc::unbounded_channel();
+                let mut shell =
+                    Console::new(self.sequence, TerminalModel::new(SizeCells(100, 30), tx));
+                shell.agent = Some(id.into());
+                self.shells.push(shell);
+                self.active_shell = self.shells.len() - 1;
+                self.panel = true;
+                self.active_shell
+            });
+        self.shells[index].grid_mut().advance(data);
+    }
     pub(crate) fn focus_terminal(&mut self, tx: &mut Tx) {
         self.next_selection();
         tx.focus("terminal", false);
@@ -156,6 +179,9 @@ impl AppState {
         self.focus_terminal(tx);
     }
     pub(crate) fn close_shell(&mut self, i: usize, tx: &mut Tx) {
+        if let Some(id) = self.shells.get(i).and_then(|s| s.agent.as_ref()) {
+            self.chat.dismissed_terminals.insert(id.clone());
+        }
         self.active_shell =
             crate::model::session::remove_console(&mut self.shells, self.active_shell, i);
         if self.shells.is_empty() {

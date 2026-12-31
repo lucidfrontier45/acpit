@@ -9,6 +9,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Maximum MessagePack payload size of a single frame (32 MiB), excluding the 4 byte header.
 pub const MAX_FRAME_SIZE: usize = 32 * 1024 * 1024;
 
+/// Maximum JSON-RPC body length, excluding the line terminator.
+pub const MAX_ACP_SIZE: usize = 24 * 1024 * 1024;
+
 /// Maximum UTF-8 byte length of text reads and writes (16 MiB).
 pub const MAX_TEXT_SIZE: usize = 16 * 1024 * 1024;
 

@@ -213,30 +213,25 @@ async fn git_delegation_works_end_to_end() {
 }
 
 #[tokio::test]
-async fn acp_operations_are_unsupported() {
+async fn acp_subscription_is_exclusive_and_shutdown_closes_it() {
     let dir = tempdir().unwrap();
-    let (_host, client) = client_at(dir.path());
+    let (_, client) = client_at(dir.path());
+    let mut events = client.subscribe_acp().await.unwrap();
     assert_eq!(
         client.subscribe_acp().await.unwrap_err().code,
-        ErrorCode::Unsupported
+        ErrorCode::Conflict
     );
     assert_eq!(
-        client
-            .acp_spawn("agent".to_string(), vec![], Default::default())
-            .await
-            .unwrap_err()
-            .code,
-        ErrorCode::Unsupported
-    );
-    assert_eq!(
-        client.acp_send("{}".to_string()).await.unwrap_err().code,
-        ErrorCode::Unsupported
-    );
-    assert_eq!(
-        client.acp_stop().await.unwrap_err().code,
-        ErrorCode::Unsupported
+        client.acp_send("{}".into()).await.unwrap_err().code,
+        ErrorCode::Disconnected
     );
     client.shutdown().await.unwrap();
+    assert!(events.recv().await.is_none());
+    client.acp_stop().await.unwrap();
+    assert_eq!(
+        client.subscribe_acp().await.unwrap_err().code,
+        ErrorCode::Cancelled
+    );
 }
 
 #[tokio::test]

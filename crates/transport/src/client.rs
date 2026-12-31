@@ -14,6 +14,8 @@ use crate::session::{AcpEvent, TerminalSession};
 
 #[async_trait]
 pub trait WorkspaceClient: Send + Sync {
+    /// Absolute workspace path as seen by the agent process.
+    fn acp_cwd(&self) -> std::path::PathBuf;
     async fn ping(&self, seq: u64) -> RpcResult<u64>;
     async fn shutdown(&self) -> RpcResult<()>;
     async fn subscribe_fs(&self) -> RpcResult<broadcast::Receiver<FsChanged>>;
@@ -40,7 +42,7 @@ pub trait WorkspaceClient: Send + Sync {
         cmd: Option<Vec<String>>,
     ) -> RpcResult<TerminalSession>;
 
-    // ACP (Phase 1a: Unsupported)
+    // ACP: subscribe before spawning; one receiver per agent.
     async fn subscribe_acp(&self) -> RpcResult<mpsc::Receiver<AcpEvent>>;
     async fn acp_spawn(
         &self,

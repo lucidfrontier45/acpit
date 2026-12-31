@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: Text and data mining (TDM) reserved — EU 2019/790 Art. 4(3)
 
+mod chat;
 mod console;
 mod git;
 mod preview;
@@ -400,6 +401,7 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             "Terminal",
             AppState::toggle_panel,
         ))
+        .child(action(k, "acp-toggle", "ACP", |s, _| s.chat.pane.toggle()))
         .child(tool(
             "settings",
             "Settings",
@@ -420,6 +422,11 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .hide_sidebar_toggle()
         .titlebar(false)
         .main_min_width(260.)
+        .inspector(
+            &s.chat.pane,
+            |s: &mut AppState| &mut s.chat.pane,
+            chat::panel(s, k, p),
+        )
         .sidebar(
             &s.sidebar,
             |s: &mut AppState| &mut s.sidebar,

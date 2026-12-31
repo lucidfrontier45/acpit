@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: Text and data mining (TDM) reserved — EU 2019/790 Art. 4(3)
 
-//! Host core: filesystem, watcher, Git, PTY and ACP stub.
+//! Host core: filesystem, watcher, Git, PTY and ACP.
 
 pub mod acp;
 pub mod fs;
@@ -30,6 +30,7 @@ pub struct HostCore {
     watcher: Arc<WatcherManager>,
     git: Arc<GitEngine>,
     terminals: Arc<TerminalManager>,
+    agent: Mutex<acp::Agent>,
     shutdown_requested: AtomicBool,
     shutdown_complete: AtomicBool,
     shutdown_lock: Mutex<()>,
@@ -47,6 +48,7 @@ impl HostCore {
             watcher,
             git,
             terminals,
+            agent: Mutex::default(),
             shutdown_requested: AtomicBool::new(false),
             shutdown_complete: AtomicBool::new(false),
             shutdown_lock: Mutex::new(()),
@@ -137,21 +139,31 @@ impl HostCore {
         self.terminals.close_sync(term_id);
     }
 
-    pub async fn acp_spawn(
-        &self,
-        _command: String,
-        _args: Vec<String>,
-        _env: HashMap<String, String>,
-    ) -> RpcResult<()> {
-        acp::unsupported()
+    pub async fn subscribe_acp(&self) -> RpcResult<tokio::sync::mpsc::Receiver<acp::AcpEvent>> {
+        let mut agent = self.agent.lock().await;
+        self.check_running()?;
+        agent.subscribe()
     }
 
-    pub async fn acp_send(&self, _json: String) -> RpcResult<()> {
-        acp::unsupported()
+    pub async fn acp_spawn(
+        &self,
+        command: String,
+        args: Vec<String>,
+        env: HashMap<String, String>,
+    ) -> RpcResult<()> {
+        let mut agent = self.agent.lock().await;
+        self.check_running()?;
+        agent.start(self, command, args, env)
+    }
+
+    pub async fn acp_send(&self, json: String) -> RpcResult<()> {
+        self.check_running()?;
+        let sender = self.agent.lock().await.sender()?;
+        acp::send(&sender, json).await
     }
 
     pub async fn acp_stop(&self) -> RpcResult<()> {
-        acp::unsupported()
+        self.agent.lock().await.stop().await
     }
 
     /// Reject new work once shutdown has been requested; cleanup paths stay exempt.
@@ -170,6 +182,7 @@ impl HostCore {
             return Ok(());
         }
         self.watcher.stop();
+        self.acp_stop().await?;
         self.terminals.close_all().await;
         self.shutdown_complete.store(true, Ordering::SeqCst);
         Ok(())
@@ -180,6 +193,9 @@ impl HostCore {
         self.shutdown_requested.store(true, Ordering::SeqCst);
         self.watcher.stop();
         self.terminals.request_close_all_sync();
+        if let Ok(mut agent) = self.agent.try_lock() {
+            agent.request_stop();
+        }
     }
 
     #[cfg(test)]

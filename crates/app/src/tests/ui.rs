@@ -50,6 +50,49 @@ fn command(rt: &mut Runtime<AppState>, ch: char, shift: bool) {
     rt.frame(0.05);
 }
 #[test]
+fn chat_renders_and_answers_only_once() {
+    use crate::state::chat::{Command, Notice, Status};
+    use acpit_transport::acp::Update;
+    use serde_json::json;
+    let mut rt = runtime();
+    tap(&mut rt, "acp-toggle");
+    rt.frame(0.5);
+    assert!(rt.state.chat.pane.is_open());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    rt.state.chat.sender = Some(tx);
+    rt.state.chat.status = Status::Generating;
+    rt.state.chat_notice(Notice::Update(Update::Permission{id:json!(7),params:json!({
+        "toolCall":{"title":"Edit","content":[{"type":"diff","path":"test.txt","oldText":"a","newText":"b"}]},
+        "options":[{"optionId":"deny","name":"Reject","kind":"reject_once"}]
+    })}));
+    rt.invalidate();
+    rt.frame(0.5);
+    tap(&mut rt, "approve:0:0");
+    assert!(rt.find("approve:0:0").is_none());
+    rt.state.chat.answer(0, Some(0));
+    assert!(matches!(rx.try_recv(),Ok(Command::Answer(id,Some(choice))) if id==7&&choice=="deny"));
+    assert!(rx.try_recv().is_err());
+    rt.state.chat_notice(Notice::Update(Update::Terminal {
+        id: "term".into(),
+        data: b"hello".to_vec(),
+    }));
+    assert!(rt.state.panel);
+    assert_eq!(rt.state.shells[0].agent.as_deref(), Some("term"));
+    rt.state.chat_notice(Notice::Closed(None));
+    assert!(rt.state.chat.sender.is_none());
+    rt.state.chat_notice(Notice::Markdown {
+        start: true,
+        blocks: crate::model::markdown::parse(&format!(
+            "{}\n\n~~~rs\nlet n=1;\n~~~",
+            "Long text ".repeat(128)
+        )),
+    });
+    rt.invalidate();
+    rt.frame(0.6);
+    assert!(rt.find("acp-start").is_some());
+}
+
+#[test]
 fn unicode_input_history_and_modal_protection() {
     let mut rt = runtime();
     tap(&mut rt, "edit:note.txt");
@@ -177,4 +220,74 @@ fn terminal_bursts_render_only_the_visible_grid() {
     let rows = model.rows();
     assert_eq!(rows.len(), model.size.1 as usize);
     assert!(rows[0].text.contains("日本語 output 1234"));
+}
+
+#[test]
+fn delayed_permission_after_cancel_does_not_send_another_response() {
+    use crate::state::chat::{Command, Notice, Status};
+    use acpit_transport::acp::Update;
+    let mut state = AppState::without_runtime();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    state.chat.sender = Some(tx);
+    state.chat.status = Status::Generating;
+    let delayed = Notice::Update(Update::Permission {
+        id: 7.into(),
+        params: serde_json::json!({}),
+    });
+    state.chat_action(Command::Cancel, &mut Tx::at(0.));
+    assert!(matches!(rx.try_recv(), Ok(Command::Cancel)));
+    state.chat_notice(delayed);
+    assert!(rx.try_recv().is_err());
+    assert!(state.chat.items.is_empty());
+    state.chat_notice(Notice::Update(Update::Complete("cancelled".into())));
+    assert!(state.chat.status == Status::Ready);
+}
+
+#[test]
+fn tool_update_does_not_replace_a_previous_reply_segment() {
+    use crate::model::markdown;
+    use crate::state::chat::{Item, Notice, ReplyStream};
+    use acpit_transport::acp::Update;
+    let mut state = AppState::without_runtime();
+    let tool = |kind| {
+        Notice::Update(Update::Tool(
+            serde_json::json!({"toolCallId":"A","sessionUpdate":kind}),
+        ))
+    };
+    state.chat_notice(tool("tool_call"));
+    let mut segment = ReplyStream::default();
+    segment.text.push_str("fir");
+    state.chat_notice(segment.snapshot());
+    segment.text.push_str("st");
+    state.chat_notice(segment.snapshot());
+    state.chat_notice(tool("tool_call_update"));
+    let mut segment = ReplyStream::default();
+    segment.text.push_str("second");
+    state.chat_notice(segment.snapshot());
+    state.chat_notice(Notice::Update(Update::Complete("end_turn".into())));
+    let [Item::Tool(..), Item::Reply(first), Item::Reply(second)] = state.chat.items.as_slice()
+    else {
+        panic!("expected two reply segments")
+    };
+    assert_eq!(*first, markdown::parse("first"));
+    assert_eq!(*second, markdown::parse("second"));
+}
+
+#[test]
+fn dismissed_terminal_stays_closed_until_new_session() {
+    let mut state = AppState::without_runtime();
+    state.agent_output("one", b"first");
+    state.agent_output("two", b"other");
+    state.close_shell(0, &mut Tx::at(0.));
+    state.panel = false;
+    state.agent_output("one", b"second");
+    assert!(!state.panel);
+    assert_eq!(state.shells.len(), 1);
+    assert_eq!(
+        state.shells[state.active_shell].agent.as_deref(),
+        Some("two")
+    );
+    state.chat_notice(crate::state::chat::Notice::Ready);
+    state.agent_output("one", b"new session");
+    assert_eq!(state.shells.len(), 2);
 }

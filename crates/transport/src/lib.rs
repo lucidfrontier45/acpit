@@ -3,6 +3,7 @@
 
 //! Client-facing workspace API and local in-process implementation.
 
+pub mod acp;
 pub mod client;
 pub mod local;
 pub mod session;

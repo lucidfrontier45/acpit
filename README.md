@@ -72,6 +72,29 @@ cargo run --locked -p acpit-app
 
 Run `cargo test --locked -p acpit-app` for the model and Rune runtime tests. After building, run `powershell -NoProfile -ExecutionPolicy Bypass -File crates/app/scripts/headless.ps1` for PNG, element tree and interaction checks. See [UI integration](docs/04_ui_integration.md) for shortcuts, dependency updates and distribution notices. The CLI builds separately with `cargo build --locked -p acpit`.
 
+## Local ACP sessions
+
+Install and authenticate pi-bolt separately. Put it on PATH and open a **trusted** folder.
+In the desktop app choose **ACP → Start pi-bolt**. Enter a multiline prompt and select
+**Send**. **Cancel generation** keeps the session; **New** starts over, **Stop** ends the
+agent, and closing the pane only hides it. History is in memory.
+
+~~~powershell
+cargo run --locked -p acpit -- --workspace . acp
+cargo run --locked -p acpit -- --workspace . acp --prompt "Summarize this workspace"
+cargo run --locked -p acpit -- --workspace . acp --agent pi-bolt -- --acp
+~~~
+
+The CLI accepts one prompt per line. Use Ctrl+C to cancel a turn, /new to restart, or
+/quit to exit. For each interactive permission request, type the fresh code shown alongside the options,
+a space, then the option number (for example, `a7b84509 1`). A number alone, a blank or
+invalid choice, redirected input, or `--prompt` cancels the request.
+
+**This is not a sandbox.** The default is pi-bolt --acp in its normal mode. Agents can
+read, edit, and run commands directly with your account's privileges. Only operations
+delegated over ACP go through the host APIs, and only explicit session/request_permission
+requests show an approval prompt. Use a configured, trusted agent.
+
 ## License & Usage Policy
 
 This project is licensed under the **[MIT + No Capture License (`MITNC-1.1`)](LICENSE)**.

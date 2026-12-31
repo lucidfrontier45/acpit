@@ -3,4 +3,5 @@
 
 //! Test modules for transport.
 
+mod acp;
 mod transport;
