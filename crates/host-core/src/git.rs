@@ -215,9 +215,7 @@ impl GitEngine {
                     }
                 }
                 Err(err) => {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    let _ = stderr_task.await;
+                    Self::reap(&mut child, stdout, &stderr_task).await;
                     return Err(RpcError::new(
                         ErrorCode::Git,
                         format!("failed to read git diff output: {err}"),
@@ -226,9 +224,7 @@ impl GitEngine {
             }
         }
         if exceeded {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            let _ = stderr_task.await;
+            Self::reap(&mut child, stdout, &stderr_task).await;
             return Err(RpcError::new(
                 ErrorCode::PayloadTooLarge,
                 format!(
@@ -258,6 +254,25 @@ impl GitEngine {
             ));
         }
         Ok(text)
+    }
+
+    /// Terminate a diff whose output is no longer wanted and release its pipes.
+    ///
+    /// `kill` only reaches the direct child. On Windows the `git` on PATH is often
+    /// `cmd\\git.exe`, a launcher that runs the real Git as a grandchild which
+    /// inherits both pipe handles. Waiting for the stderr reader to hit EOF would then
+    /// block forever, because that grandchild is still alive and blocked writing to a
+    /// stdout pipe nobody drains. Closing our ends instead makes its next write fail,
+    /// so the orphan exits on its own.
+    async fn reap(
+        child: &mut tokio::process::Child,
+        stdout: tokio::process::ChildStdout,
+        stderr_task: &tokio::task::JoinHandle<Vec<u8>>,
+    ) {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        drop(stdout);
+        stderr_task.abort();
     }
 
     /// Stage the given workspace-relative paths.
