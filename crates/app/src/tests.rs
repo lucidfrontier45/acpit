@@ -5,19 +5,28 @@ use crate::workspace::replace;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
+mod editor;
+mod markdown;
+mod state;
+mod terminal;
+mod ui;
+
 #[test]
 fn closing_an_earlier_shell_preserves_the_active_session() {
     let mut shells = vec!["A", "B", "C"];
-    let active = crate::app::remove_console(&mut shells, 1, 0);
+    let active = crate::model::session::remove_console(&mut shells, 1, 0);
     assert_eq!(shells[active], "B");
-    let active = crate::app::remove_console(&mut shells, active, 0);
+    let active = crate::model::session::remove_console(&mut shells, active, 0);
     assert_eq!(shells[active], "C");
-    assert_eq!(crate::app::remove_console(&mut shells, active, 0), 0);
+    assert_eq!(
+        crate::model::session::remove_console(&mut shells, active, 0),
+        0
+    );
 }
 
 #[tokio::test]
 async fn staging_edited_rename_leaves_old_path_alone() {
-    use crate::app::git::index_paths;
+    use crate::model::git::index_paths;
     assert_eq!(index_paths("new", Some("old"), 'C'), ["new"]);
     for recreate in [false, true] {
         let dir = tempfile::tempdir().unwrap();
@@ -79,7 +88,7 @@ fn edits_during_reads_and_own_save_notifications_are_safe() {
 
 #[test]
 fn preview_resolves_relative_urls_without_leaving_workspace() {
-    use crate::markdown::local_image;
+    use crate::model::markdown::local_image;
     assert_eq!(
         local_image("a/b.md", "../photos/a%20b.png#v").as_deref(),
         Some("photos/a b.png")

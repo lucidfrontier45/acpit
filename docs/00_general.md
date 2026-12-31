@@ -1,12 +1,12 @@
 # ACPクライアント兼リッチエディタ 実装プラン（全体概要）
 
 ## 1. プロジェクトの目的と要件
-Markion をベースとしたクロスプラットフォームなUI層と、Rust製の軽量な実行エンジン（`host-core` / Remote Bridge）を組み合わせ、ローカル・WSL・SSHのいずれの環境でもシームレスに動作する開発環境を構築する。
+Rune をベースとしたクロスプラットフォームなUI層と、Rust製の軽量な実行エンジン（`host-core` / Remote Bridge）を組み合わせ、ローカル・WSL・SSHのいずれの環境でもシームレスに動作する開発環境を構築する。
 
 ### 実現する機能
 - **ACPクライアント**: Agent Client Protocol (JSON-RPC 2.0 over stdio) 対応、ユーザー承認（Permission）UI、チャットストリーム表示
 - **ファイルビューワー**: `.gitignore` を考慮した高速なディレクトリ走査とファイル監視
-- **リッチなMarkdown Editor / Viewer**: Markionベースの編集・プレビュー体験（リモート環境上の相対パス画像表示にも対応）
+- **リッチなMarkdown Editor / Viewer**: Rune による編集・プレビュー体験（リモート環境上の相対パス画像表示にも対応）
 - **Terminal 統合**: 複数タブ・対話シェル・リサイズ対応の統合ターミナル（ACPエージェントのコマンド実行とも連携）
 - **Git 統合**: ステータス確認、Diff表示、ステージング、コミット等の基本操作
 - **ローカル / SSH / WSL 対応**: 接続先を意識させない統一的な操作感
@@ -21,7 +21,7 @@ UI層は接続先（ローカル / WSL / SSH）を一切意識せず、すべて
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│  UI層 (Markion ベース / クロスプラットフォーム)              │
+│  UI層 (Rune ベース / クロスプラットフォーム)              │
 │  [Markdown Editor/Viewer] [File Tree] [Git UI]           │
 │  [ACP Chat & 承認UI]      [Terminal UI]                  │
 └───────────────────────────┬──────────────────────────────┘
@@ -44,7 +44,7 @@ UI層は接続先（ローカル / WSL / SSH）を一切意識せず、すべて
 ### この構成のメリット
 1. **ローカル実行のオーバーヘッドゼロ**: ローカル時は `host-core` をインプロセスで直接呼び出す。
 2. **コード重複ゼロ**: `bridge` バイナリは `host-core` を `stdio` のRPCに繋ぐだけの薄いラッパーであり、機能追加がローカル・WSL・SSHすべてに自動反映される。
-3. **ライセンスの分離**: Zed エディタ本体ではなく、Apache-2.0 の GPUI を利用する。Markion 由来の実装（MIT）と Lucide アイコンのライセンスは `crates/app/assets` に保持する。
+3. **ライセンスの分離**: Zed エディタ本体ではなく、MIT の Rune / rune-kit を利用する。Markion 由来の実装（MIT）と Lucide アイコンのライセンスは `crates/app/assets` に保持する。
 4. **低遅延・高信頼**: ファイルI/O・ファイル監視・Git操作・PTY・ACPエージェントのローカル処理をすべてリモート側で完結させ、UIに必要な差分と承認リクエストのみを通信する。
 
 ---
@@ -60,7 +60,7 @@ acpit/
     ├── host-core/              # コア実行エンジン (ACP, FS, Watcher, Git, PTY)
     ├── bridge/                 # リモート配置用の単一バイナリ (musl静的リンク対象)
     ├── transport/              # WorkspaceClient / TerminalSession / Local・Remote 実装・接続管理
-    └── app/                    # Markion ベースの UI 本体
+    └── app/                    # Rune ベースの UI 本体
 ```
 
 ---
@@ -72,8 +72,8 @@ acpit/
 - protocol に v1 の型・エラー・上限・コーデック、host-core に FS・Watcher・Git・PTY、transport にクライアント API とローカル実装を置く。ACP は型と Unsupported スタブのみ。
 - CLI で一覧・読み書き・監視・Git・ターミナル・ping を動かし、テストと実機スモークで終了処理まで確認する。UI やリモート接続は完了条件に含めない。
 
-### Phase 1b: Markion ベース UI 統合
-- `acpit-app` は Markion v0.8.3 由来の入力・テーマ・プレビュー処理を使うローカルデスクトップ UI。Windows GNU で検証。ビルドと操作は [UI 層統合](./04_ui_integration.md) を参照。
+### Phase 1b–1c: ローカル UI 統合と Rune 移行
+- `acpit-app` は Rune のテキスト入力と Markion v0.8.3 由来のテーマ・プレビュー処理を使うローカルデスクトップ UI。Windows GNU で検証。ビルドと操作は [UI 層統合](./04_ui_integration.md) を参照。
 - CLI と UI は同じ `LocalWorkspaceClient` 経由で FS・Git・PTY を利用する。WSL、SSH、ACP エージェントは後続フェーズ。
 
 ### Phase 2: ACPクライアント統合
@@ -97,4 +97,4 @@ acpit/
 - [01_protocol.md](./01_protocol.md): 通信プロトコル・フレーミング・型定義
 - [02_host_core.md](./02_host_core.md): コア実行エンジン（ACP, FS, Git, PTY）
 - [03_bridge_and_transport.md](./03_bridge_and_transport.md): Remote Bridge・自動デプロイ・Transport層
-- [04_ui_integration.md](./04_ui_integration.md): UI層統合（Markion, `WorkspaceClient`, Terminal UI）
+- [04_ui_integration.md](./04_ui_integration.md): UI層統合（Rune, `WorkspaceClient`, Terminal UI）

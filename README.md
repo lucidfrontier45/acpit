@@ -12,7 +12,9 @@
 
 **acpit** (*ACP + Cockpit*) is a modern development cockpit built around the **Agent Client Protocol (ACP)**.
 
-Designed for spec-driven and AI-assisted development, `acpit` brings together a rich Markdown editor/viewer (built on top of [Markion](https://github.com/willmove/markion)), a file explorer, Git integration, and an integrated PTY terminal into a single lightweight Rust application.
+Designed for spec-driven and AI-assisted development, `acpit` brings together a rich Markdown editor/viewer (built with [Rune](https://github.com/anomalyco/rune) and adapted Markion preview logic), a file explorer, Git integration, and an integrated PTY terminal into a single lightweight Rust application.
+
+The current desktop app opens local folders. The following remote architecture is planned for later phases.
 
 Instead of relying on slow SFTP transfers or ad-hoc SSH commands, `acpit` adopts a **Zed-inspired Split Architecture**: when connecting to WSL or remote SSH servers, it automatically deploys a tiny, zero-dependency static binary (`acpit-bridge`) and multiplexes all traffic over a single `stdio` stream. This delivers the exact same snappy experience whether you are working locally or on a remote machine.
 
@@ -22,7 +24,7 @@ Instead of relying on slow SFTP transfers or ad-hoc SSH commands, `acpit` adopts
 
 - **Native ACP Client:** Spawn, switch, and manage ACP-compatible AI agents with integrated permission prompts and live streaming output.
 - **Seamless Local, WSL, and SSH Support:** Transparent remote workspaces powered by an auto-deployed single-binary Remote Bridge (`musl` static build).
-- **Rich Markdown Editor & Viewer:** Built on Markion for smooth writing, live preview, and remote relative-path image rendering—ideal for spec-driven workflows.
+- **Rich Markdown Editor & Viewer:** Built with Rune for smooth writing, live preview, and remote relative-path image rendering—ideal for spec-driven workflows.
 - **Integrated Terminal:** Full-featured PTY terminal (`portable-pty`) supporting colors, interactive apps, resizing, and direct integration with ACP agent command execution.
 - **Git Integration:** View status, inspect diffs, stage changes, and commit directly from the cockpit—executed natively in the target environment.
 - **Fast & Cross-Platform:** Written in Rust with zero runtime dependencies on remote hosts.
@@ -35,7 +37,7 @@ Instead of relying on slow SFTP transfers or ad-hoc SSH commands, `acpit` adopts
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│  UI Layer (Markion-based / Cross-platform)               │
+│  UI Layer (Rune / Cross-platform         )               │
 │  [Markdown Editor/Viewer] [File Tree] [Git UI]           │
 │  [ACP Chat & Approvals]   [Terminal UI]                  │
 └───────────────────────────┬──────────────────────────────┘
@@ -59,56 +61,16 @@ Instead of relying on slow SFTP transfers or ad-hoc SSH commands, `acpit` adopts
 
 ## Building on Windows
 
-The UI (`acpit-app`) uses GPUI's D3D11 renderer, whose build script compiles HLSL shaders with **`fxc.exe`** from the Windows SDK. This requirement applies to both `x86_64-pc-windows-gnu` and `x86_64-pc-windows-msvc` targets; without it the build fails with `Failed to find the Windows SDK`.
+Install Git, Rust 1.100+ (edition 2024), and the MinGW-w64 tools for the Windows GNU target, including `as` and `dlltool`. The first build fetches crates and the pinned Rune revision from GitHub. The desktop app uses Rune’s DX12 backend.
 
-Required files (they must sit in the same directory):
-
-- `fxc.exe` — the HLSL compiler shipped with the Windows SDK (`C:\Program Files (x86)\Windows Kits\10\bin\<version>\x64\`)
-- `d3dcompiler_47.dll` — the same SDK directory, loaded by `fxc.exe`
-
-### Setup
-
-1. Install the [Windows SDK](https://developer.microsoft.com/windows/downloads/windows-sdk/) (`winget install Microsoft.WindowsSDK`), or extract the [`Microsoft.Windows.SDK.CPP`](https://www.nuget.org/packages/Microsoft.Windows.SDK.CPP) NuGet package (`c/bin/<version>/x64/`).
-2. If the SDK is installed in the standard location it is auto-detected via the registry. Otherwise point `GPUI_FXC_PATH` at `fxc.exe`:
-
-   ```powershell
-   $env:GPUI_FXC_PATH = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe'
-   cargo build
-   ```
-
-   The build script only checks `GPUI_FXC_PATH` and the registered Windows SDK location — **having the directory on `PATH` is not enough**. Any directory works as long as `fxc.exe` and `d3dcompiler_47.dll` are together, e.g. a copy extracted from the NuGet package:
-
-   ```powershell
-   Invoke-WebRequest 'https://www.nuget.org/api/v2/package/Microsoft.Windows.SDK.CPP/10.0.26100.1742' -OutFile sdk.zip
-   Expand-Archive sdk.zip -DestinationPath sdk
-   New-Item -ItemType Directory -Force D:\bin
-   Copy-Item sdk\c\bin\10.0.26100.0\x64\fxc.exe, sdk\c\bin\10.0.26100.0\x64\d3dcompiler_47.dll D:\bin\
-   ```
-
-   To avoid setting the variable in every shell, persist it as a user environment variable:
-
-   ```powershell
-   setx GPUI_FXC_PATH "D:\bin\fxc.exe"   # takes effect in new terminals
-   ```
-
-   or put it in a local `.cargo/config.toml` in the repository root (machine-specific; do not commit it):
-
-   ```toml
-   [env]
-   GPUI_FXC_PATH = "D:/bin/fxc.exe"
-   ```
-
-   Do not commit `fxc.exe` itself: it is Microsoft's redistributable-restricted binary.
-
-The MSVC toolchain normally already includes the Windows SDK via Visual Studio Build Tools; with the GNU toolchain (MinGW) the SDK is not otherwise required, so `fxc.exe` must be provided separately. The CLI alone can be built without it:
-
-```sh
-cargo build -p acpit
+```powershell
+cargo build --locked -p acpit-app
+.\target\debug\acpit-app.exe 'D:\workspace\example'
+# Or start without a folder:
+cargo run --locked -p acpit-app
 ```
 
-See [UI Integration](docs/04_ui_integration.md) for details.
-
----
+Run `cargo test --locked -p acpit-app` for the model and Rune runtime tests. After building, run `powershell -NoProfile -ExecutionPolicy Bypass -File crates/app/scripts/headless.ps1` for PNG, element tree and interaction checks. See [UI integration](docs/04_ui_integration.md) for shortcuts, dependency updates and distribution notices. The CLI builds separately with `cargo build --locked -p acpit`.
 
 ## License & Usage Policy
 

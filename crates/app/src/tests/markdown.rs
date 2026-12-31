@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: Text and data mining (TDM) reserved — EU 2019/790 Art. 4(3)
 
-use super::{Images, load_images, parse};
+use crate::model::markdown::{ImageCache, load_images, parse};
 
 #[tokio::test]
 async fn image_aliases_share_one_budget_and_cached_bytes_count() {
@@ -15,7 +15,7 @@ async fn image_aliases_share_one_budget_and_cached_bytes_count() {
         .unwrap()
         .client;
     let blocks = parse("![](a.png?v=1) ![](./a.png#v) ![](b.png)");
-    let cache = load_images("x.md", &blocks, Images::new(), client.clone(), 6).await;
+    let cache = load_images("x.md", &blocks, ImageCache::new(), client.clone(), 6).await;
     assert_eq!(cache.len(), 2);
     assert!(cache.values().all(Option::is_some));
     let limited = load_images("x.md", &blocks, cache, client.clone(), 5).await;

@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: Text and data mining (TDM) reserved — EU 2019/790 Art. 4(3)
 
-use super::{Command, Dimensions, Processor, Replies, Scroll, SizeCells, Term, drive, mpsc};
+use crate::model::terminal::{Command, Replies, SizeCells, drive, pump};
+use alacritty_terminal::{
+    Term,
+    grid::{Dimensions, Scroll},
+    term::TermMode,
+    vte::ansi::Processor,
+};
+use tokio::sync::mpsc;
 
 #[test]
 fn split_cursor_request_uses_current_position_once() {
@@ -48,7 +55,7 @@ async fn closing_output_cancels_a_blocked_writer() {
         drop(output);
     };
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        let (result, ()) = tokio::join!(super::pump(&session, &tx, blocked), close);
+        let (result, ()) = tokio::join!(pump(&session, &tx, blocked), close);
         assert_eq!(result.unwrap(), "Closed");
         session.close().await.unwrap();
     })
@@ -76,4 +83,81 @@ async fn dropping_terminal_tab_closes_actor_while_shell_is_running() {
         .unwrap();
     assert_eq!(result.unwrap(), "Closed");
     connection.client.shutdown().await.unwrap();
+}
+#[test]
+fn altgr_text_inserts_while_ctrl_c_interrupts() {
+    use crate::model::terminal::key_bytes;
+    use crate::state::console::key_input;
+    use rune::{Key, KeyEvent, Mods};
+
+    // Windows Left Ctrl + Left Alt + Q on a German layout arrives as text "@" with the
+    // command flags still set: it must insert "@", not NUL.
+    let altgr = KeyEvent {
+        key: Key::Text("@".into()),
+        mods: Mods {
+            ctrl: true,
+            alt: true,
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    let input = key_input(&altgr);
+    assert_eq!(input.key_char.as_deref(), Some("@"));
+    assert!(!input.ctrl);
+    assert_eq!(
+        key_bytes(TermMode::NONE, &input, None).unwrap(),
+        b"@",
+        "layout text is never masked into a control byte"
+    );
+
+    let interrupt = KeyEvent {
+        key: Key::Command('c'),
+        mods: Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    let input = key_input(&interrupt);
+    assert_eq!(
+        key_bytes(TermMode::NONE, &input, None).unwrap(),
+        b"\x03",
+        "Ctrl+C still interrupts"
+    );
+}
+
+#[test]
+fn macos_control_c_interrupts_without_command() {
+    use crate::model::terminal::key_bytes;
+    use crate::state::console::key_input;
+    use rune::{Key, KeyEvent, Mods};
+
+    let interrupt = KeyEvent {
+        key: Key::Text("c".into()),
+        mods: Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    };
+    assert_eq!(
+        key_bytes(TermMode::NONE, &key_input(&interrupt), None).unwrap(),
+        b"\x03"
+    );
+}
+
+#[test]
+fn full_width_combining_and_output_flood_keep_cursor_alignment() {
+    use crate::model::terminal::TerminalModel;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut model = TerminalModel::new(SizeCells(80, 24), tx);
+    model.advance(&b"line\r\n".repeat(20_000));
+    model.advance("日e\u{301}X".as_bytes());
+    let lines = model.rows();
+    let last = lines.last().unwrap();
+    assert!(last.text.starts_with("日e\u{301}X"));
+    assert!(last.styles[0].1.wide);
+    assert_eq!(last.styles.len(), 79);
+    assert_eq!(last.styles[1].0, 3..6);
+    model.scroll(20);
+    assert_eq!(model.term.renderable_content().display_offset, 20);
 }
