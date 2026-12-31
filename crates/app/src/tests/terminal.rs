@@ -127,6 +127,25 @@ fn altgr_text_inserts_while_ctrl_c_interrupts() {
 }
 
 #[test]
+fn macos_control_c_interrupts_without_command() {
+    use crate::model::terminal::key_bytes;
+    use crate::state::console::key_input;
+    use rune::{Key, KeyEvent, Mods};
+
+    let interrupt = KeyEvent {
+        key: Key::Text("c".into()),
+        mods: Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    };
+    assert_eq!(
+        key_bytes(TermMode::NONE, &key_input(&interrupt), None).unwrap(),
+        b"\x03"
+    );
+}
+
+#[test]
 fn full_width_combining_and_output_flood_keep_cursor_alignment() {
     use crate::model::terminal::TerminalModel;
     let (tx, _rx) = mpsc::unbounded_channel();

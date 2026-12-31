@@ -50,7 +50,7 @@ pub(super) fn panel(s: &AppState, k: &Kit, p: Palette) -> El {
                         }))
                         .child(action(k, &format!("shell:{i}"), &title, move |s, tx| {
                             s.active_shell = i;
-                            tx.focus("terminal", false)
+                            s.focus_terminal(tx)
                         }))
                         .child(
                             action(k, &format!("shell-close:{i}"), "×", move |s, tx| {
@@ -70,7 +70,7 @@ pub(super) fn panel(s: &AppState, k: &Kit, p: Palette) -> El {
         .clip_x()
         .clip_y()
         .fill(srgb(0x121722))
-        .on_press(|_: &mut AppState, tx: &mut Tx| tx.focus("terminal", false))
+        .on_press(AppState::focus_terminal)
         .on_key(AppState::shell_key)
         .on_paste(|s: &mut AppState, value, _| {
             if let Some(shell) = s.shells.get(s.active_shell) {

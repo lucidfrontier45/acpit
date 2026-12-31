@@ -119,6 +119,37 @@ fn cut_copy_paste_and_caret_reveal() {
 }
 
 #[test]
+fn terminal_clicks_keep_focus_when_a_file_read_finishes() {
+    use crate::state::console::Console;
+
+    for target in ["terminal", "shell:1"] {
+        let mut rt = runtime();
+        rt.state.shells = vec![Console::fixture(1), Console::fixture(2)];
+        rt.state.panel = true;
+        rt.frame(0.05);
+        tap(&mut rt, "edit:note.txt");
+        rt.state.open_file("slow.txt".into());
+        let request = rt.state.selection_id();
+        tap(&mut rt, target);
+        assert_eq!(rt.presented_focus_key(), Some("terminal"), "{target}");
+
+        rt.state.bridge.handle().send(
+            rt.state.generation(),
+            Event::FileOpened {
+                path: "slow.txt".into(),
+                request,
+                result: Ok("late".into()),
+            },
+        );
+        rt.update(|state, tx| assert!(poll(state, 0., tx)));
+        rt.frame(0.05);
+        assert_eq!(rt.presented_focus_key(), Some("terminal"), "{target}");
+        assert_eq!(rt.state.tabs.active_path(), Some("note.txt"));
+        assert!(rt.state.tabs.find("slow.txt").is_some());
+    }
+}
+
+#[test]
 fn terminal_bursts_render_only_the_visible_grid() {
     let mut rt = runtime();
     rt.state

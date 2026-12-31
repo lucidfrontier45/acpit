@@ -63,11 +63,20 @@ impl Console {
     }
 }
 
-/// Maps a toolkit key event to the terminal's key input. Layout text (AltGr on Windows,
-/// Cmd+Space) inserts as text; only a real command chord becomes a control byte.
+/// Rune reports physical Control on macOS as text with Ctrl, not Command.
+/// Keep Ctrl+Alt text literal: Windows layouts use that combination for AltGr.
 pub(crate) fn key_input(event: &KeyEvent) -> KeyInput {
     let chord = event.mods.ctrl || event.mods.cmd;
     match &event.key {
+        Key::Text(text)
+            if event.mods.ctrl && !event.mods.alt && !event.mods.cmd && text.len() == 1 =>
+        {
+            KeyInput {
+                key: text.to_ascii_lowercase(),
+                key_char: None,
+                ctrl: true,
+            }
+        }
         Key::Text(text) => KeyInput {
             key: text.to_lowercase(),
             key_char: Some(text.clone()),
@@ -87,16 +96,21 @@ pub(crate) fn key_input(event: &KeyEvent) -> KeyInput {
 }
 
 impl AppState {
+    pub(crate) fn focus_terminal(&mut self, tx: &mut Tx) {
+        self.next_selection();
+        tx.focus("terminal", false);
+    }
+
     pub(crate) fn toggle_panel(&mut self, tx: &mut Tx) {
         if !self.panel && self.shells.is_empty() {
             self.new_shell(tx);
             return;
         }
         self.panel = !self.panel;
-        self.next_selection();
         if self.panel {
-            tx.focus("terminal", false)
+            self.focus_terminal(tx)
         } else {
+            self.next_selection();
             self.focus_editor(tx)
         }
     }
@@ -116,9 +130,6 @@ impl AppState {
         self.shells
             .push(Console::new(id, TerminalModel::new(size, commands)));
         self.panel = true;
-        // Same counter as `next_selection`, inlined because `jobs` is still borrowed.
-        self.select_id += 1;
-        tx.focus("terminal", false);
         let bridge = self.bridge.handle();
         let generation = self.generation;
         jobs.spawn(async move {
@@ -142,16 +153,17 @@ impl AppState {
                 Event::ShellExit(id, result.unwrap_or_else(|e| e.to_string())),
             );
         });
+        self.focus_terminal(tx);
     }
     pub(crate) fn close_shell(&mut self, i: usize, tx: &mut Tx) {
         self.active_shell =
             crate::model::session::remove_console(&mut self.shells, self.active_shell, i);
-        self.next_selection();
         if self.shells.is_empty() {
             self.panel = false;
+            self.next_selection();
             self.focus_editor(tx)
         } else {
-            tx.focus("terminal", false)
+            self.focus_terminal(tx)
         }
     }
     pub(crate) fn paste_shell(&mut self, id: u64, value: &str) {
