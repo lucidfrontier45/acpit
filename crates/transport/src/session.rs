@@ -88,7 +88,8 @@ impl TerminalSession {
             Some(TermMessage::Output(data)) => Ok(Some(TerminalEvent::Output(data))),
             Some(TermMessage::Exit { code }) => Ok(Some(TerminalEvent::Exit { code })),
             Some(TermMessage::Failed { error }) => Err(error),
-            None => match *self.finish.borrow() {
+            None => match self.finish.borrow().clone() {
+                Some(TermFinish::ReadFailed(error)) => Err(error),
                 Some(TermFinish::TimedOut) => Err(RpcError::new(
                     ErrorCode::Timeout,
                     "terminal output drain timed out; output may be incomplete",

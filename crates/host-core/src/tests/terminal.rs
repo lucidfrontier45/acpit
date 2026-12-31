@@ -137,7 +137,7 @@ async fn answer_cursor_request_once(
 async fn drain_until_closed(handle: &mut TerminalHandle) -> Option<TermFinish> {
     tokio::time::timeout(Duration::from_secs(3), async {
         while handle.events.recv().await.is_some() {}
-        *handle.finish.borrow()
+        handle.finish.borrow().clone()
     })
     .await
     .expect("receiver should close")
@@ -367,7 +367,7 @@ async fn stalled_consumer_triggers_timeout_and_reports_it() {
                 TermMessage::Output(_) | TermMessage::Exit { .. } => {}
             }
         }
-        *handle.finish.borrow()
+        handle.finish.borrow().clone()
     })
     .await
     .expect("receiver should close after forced cleanup");

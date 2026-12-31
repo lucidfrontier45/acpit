@@ -57,6 +57,7 @@ impl Snapshot {
     fn closed(finish: Option<TermFinish>) -> RpcResult<Value> {
         // A full events queue can suppress the explicit Failed message.
         match finish {
+            Some(TermFinish::ReadFailed(error)) => Err(error),
             Some(TermFinish::Closed) => Ok(json!({})),
             Some(TermFinish::TimedOut) => Err(RpcError::new(
                 ErrorCode::Timeout,
@@ -315,7 +316,7 @@ impl Operations {
                         }
                     }
                     other => {
-                        let status = Snapshot::finish(other, *handle.finish.borrow());
+                        let status = Snapshot::finish(other, handle.finish.borrow().clone());
                         tx.send_modify(|s| s.exit = Some(status));
                         break;
                     }

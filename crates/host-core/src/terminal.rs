@@ -30,7 +30,7 @@ pub enum TermMessage {
 }
 
 /// How a terminal session ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TermFinish {
     /// Child exited and all output was delivered before Exit.
     Completed,
@@ -38,6 +38,8 @@ pub enum TermFinish {
     Closed,
     /// Drain timed out; output may be incomplete.
     TimedOut,
+    /// The reader stopped before EOF, possibly leaving output unread.
+    ReadFailed(RpcError),
 }
 
 /// Registered terminal session returned by open.
@@ -400,6 +402,8 @@ impl TerminalManager {
                 let mut buf = vec![0u8; 8192];
                 loop {
                     match reader.read(&mut buf) {
+                        // portable-pty maps Unix slave-close EIO to EOF. Its Windows
+                        // pipe reader likewise maps a disconnected pipe to Ok(0).
                         Ok(0) => {
                             let _ = chunk_tx.blocking_send(Chunk::Eof);
                             break;
@@ -678,6 +682,7 @@ async fn supervise(
     let mut exit: Option<WaitOutcome> = None;
     let mut exit_queued = false;
     let mut reader_finished = false;
+    let mut read_failure = None;
     let mut master_closed = false;
     let mut drain_deadline: Option<tokio::time::Instant> = None;
     let mut timed_out = false;
@@ -706,12 +711,18 @@ async fn supervise(
             let now = tokio::time::Instant::now();
             let flush_due = agg.len() >= MAX_CHUNK_SIZE
                 || agg.deadline.is_some_and(|deadline| deadline <= now)
-                || (reader_finished && exit.is_some());
+                || (reader_finished && exit.is_some())
+                || read_failure.is_some();
             if flush_due {
                 outbox.push_back(TermMessage::Output(agg.take()));
             }
         }
         if exit_queued && outbox.is_empty() {
+            break;
+        }
+        // A broken reader cannot deliver more output. Flush the bytes already
+        // read, but do not wait indefinitely for a child blocked on the PTY.
+        if read_failure.is_some() && outbox.is_empty() {
             break;
         }
         if let Some(outcome) = exit.as_ref()
@@ -759,12 +770,15 @@ async fn supervise(
                 }
             }
             chunk = chunk_rx.recv(), if can_read => {
-                match chunk {
-                    Some(Chunk::Data(data)) => agg.push(&data),
-                    Some(Chunk::Eof) | None => reader_finished = true,
-                    Some(Chunk::Error(err)) => {
-                        tracing::warn!(error = %err, "terminal reader error");
+                match chunk.unwrap_or_else(|| Chunk::Error("reader disconnected before EOF".into())) {
+                    Chunk::Data(data) => agg.push(&data),
+                    Chunk::Eof => reader_finished = true,
+                    Chunk::Error(detail) => {
+                        tracing::warn!(error = %detail, "terminal reader error");
+                        read_failure = Some(RpcError::new(ErrorCode::Terminal,
+                            format!("terminal read failed: {detail}")));
                         reader_finished = true;
+                        drain_deadline.get_or_insert_with(|| tokio::time::Instant::now() + cleanup_timeout);
                     }
                 }
             }
@@ -783,6 +797,12 @@ async fn supervise(
         }
     }
 
+    if let Some(error) = &read_failure {
+        let _ = events_tx.try_send(TermMessage::Failed {
+            error: error.clone(),
+        });
+        forced |= exit.is_none();
+    }
     if forced {
         session.request_close();
         // The drain loop may already have consumed the exit notification; polling the
@@ -804,7 +824,7 @@ async fn supervise(
                 drop(tokio::task::spawn_blocking(move || drop(master)));
             }
         }
-    } else if timed_out {
+    } else if timed_out && read_failure.is_none() {
         tracing::warn!(
             term_id = %term_id,
             "terminal output drain timed out; output may be incomplete"
@@ -817,7 +837,9 @@ async fn supervise(
         });
     }
 
-    let finish = if timed_out {
+    let finish = if let Some(error) = read_failure {
+        TermFinish::ReadFailed(error)
+    } else if timed_out {
         TermFinish::TimedOut
     } else if forced {
         TermFinish::Closed
@@ -884,3 +906,7 @@ impl Default for CursorReportResponder {
         Self::new()
     }
 }
+
+#[cfg(test)]
+#[path = "tests/reader_failure.rs"]
+pub(crate) mod reader_failure;

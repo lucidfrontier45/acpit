@@ -53,7 +53,7 @@ crates/host-core/src/
 - portable-pty と UUID v4 の term_id で複数セッションを管理する。open は spawn_blocking で起動し、既定は CommandBuilder::new_default_prog()。cwd は既定で workspace、cmd は実行ファイルと引数。入力は生バイト、リサイズは master.resize。未知の ID は NotFound。
 - 出力キューを開始前に確保する。専用 reader とタイマー付き集約処理を分離し、4〜8 ms または 16 KiB で flush する。少量出力直後に read がブロックしても発行できるようにする。bounded mpsc の満杯時は読み取りにバックプレッシャーをかける。停止要求は満杯のキューに依存させない。
 - waiter が child.wait() を所有し、close 用の ChildKiller は分離する。ConPTY では master が開いている間は reader の EOF を終了判定に使えない。子終了後も reader を動かしながら master を閉じ、残存データの flush と reader・集約処理の完了を確認する。正常時は最後に一度だけ TermExit を送り、登録を解除する。子の終了通知は一度だけ受信し、close 時に受信済みなら待ち直さない。
-- 終了状態（Completed / Closed / TimedOut）はイベントチャネルを閉じる前に公開する。満杯で Timeout メッセージを送れない場合も、閉じた後に消費者が状態を読める。状態のないクローズを正常終了として扱わない。
+- 終了状態（Completed / Closed / TimedOut / ReadFailed）はイベントチャネルを閉じる前に公開する。読み取りエラーは通常の EOF と区別し、TermExit の代わりに Failed を通知する。満杯で Failed を送れない場合も、閉じた後に消費者が ReadFailed の元のエラーや TimedOut を取得できる。状態のないクローズを正常終了として扱わない。
 - 固定スリープで排出完了を推定しない。終了処理には期限を設け、排出不能時は強制清掃し Timeout と出力欠落の可能性を伝える。異常終了を正常な EOF に見せない。受信放棄時もブロック中の送信を解除し、子を回収する。
 - Windows のカーソル位置問い合わせ（ESC [ 6 n）への応答は消費者の責務。CLI とテスト用に分割入力対応の CursorReportResponder を共有し、ホストが無条件に自動応答することは避ける。
 
