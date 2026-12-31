@@ -91,6 +91,29 @@ acpit/
 - ネットワーク切断時の検知・再接続フロー、リモート側のゾンビプロセス防止（親プロセス終了時の確実なKill）を実装
 - リモート上の Markdown 相対パス画像キャッシュ等のパフォーマンスチューニング
 
+### 進捗チェックリスト
+各フェーズの完了はマージされた PR に対応する。このチェックリストを全体の進捗の正式な記録とし、作業を完了したら更新する。各フェーズの計画は `.plan/` を参照する。
+
+- Phase 1a: ローカル基盤とヘッドレス CLI
+  - [x] 仮想 Cargo workspace、`protocol`、`host-core`、`transport`、`acpit` CLI（PR #1）
+- Phase 1b–1c: ローカル UI 統合と Rune 移行
+  - [x] Markion 由来のローカル UI（PR #2）
+  - [x] GPUI から Rune への移行（PR #3）
+  - [ ] 物理高 DPI ディスプレイでの実機確認。検証環境が 1920x1080 / 96 DPI の単一ディスプレイのため未実施。2 倍スケールの headless 描画（`dark` シナリオ、2000x1400）と `Runtime`（`Env.scale = 2`）は確認済み
+  - [ ] Linux と macOS でのネイティブ起動の実機確認。`x86_64-unknown-linux-musl` と `aarch64-apple-darwin` はクロス `cargo check` のみ成功
+- Phase 2: ACPクライアント統合
+  - [ ] `host-core` の ACP エージェントのプロセス管理と JSON-RPC 中継
+  - [ ] エージェントからの `fs/*`、`terminal/*` リクエストのルーティング
+  - [ ] ACP チャットペインとユーザー承認ダイアログ
+- Phase 3: Remote Bridge 化と WSL 対応
+  - [ ] `bridge` バイナリと stdio ハンドシェイク、MessagePack フレーム通信
+  - [ ] `RemoteWorkspaceClient`
+  - [ ] WSL（`wsl.exe`）経由での自動配置・起動・疎通
+- Phase 4: SSH 対応と運用面の仕上げ
+  - [ ] `ssh -T` による接続、バイナリ自動転送、ログインシェル経由の起動
+  - [ ] 切断検知・再接続、リモート側のゾンビプロセス防止
+  - [ ] リモート上の Markdown 相対パス画像キャッシュ等のパフォーマンスチューニング
+
 ---
 
 ## 5. 各コンポーネント詳細ドキュメント
