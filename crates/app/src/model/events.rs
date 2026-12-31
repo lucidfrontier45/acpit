@@ -18,6 +18,8 @@ pub(crate) enum Event {
     },
     FileOpened {
         path: String,
+        /// Selection request the read belongs to; a newer selection makes it stale.
+        request: u64,
         result: Result<String, String>,
     },
     /// The write finished; `snapshot` is what was sent and becomes the baseline on success.
@@ -45,7 +47,8 @@ pub(crate) enum Event {
         submitted: Option<String>,
         result: Result<(), String>,
     },
-    Diff(u64, Result<String, String>),
+    /// A diff request; `Ok` carries whether the text is a patch or raw file contents.
+    Diff(u64, Result<super::git::DiffText, String>),
     /// Watcher notification; an empty list means a full reload.
     Watcher(Vec<String>),
     WatcherClosed,

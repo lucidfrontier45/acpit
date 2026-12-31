@@ -113,9 +113,10 @@ pub(crate) async fn pump(
 pub(crate) struct KeyInput {
     /// Toolkit key name: "enter", "left", "a", "space", …
     pub key: String,
-    /// The character the key produces, when any.
+    /// The character the layout produced, when any. Set for plain typing and for layout
+    /// characters such as AltGr's, which insert text and are never control chords.
     pub key_char: Option<String>,
-    /// Control or Command held.
+    /// A control chord is held: Ctrl or Command, and the key is not layout text.
     pub ctrl: bool,
 }
 
@@ -155,8 +156,11 @@ pub(crate) fn key_bytes(mode: TermMode, k: &KeyInput, clipboard: Option<&str>) -
             format!("\x1b{prefix}{dir}")
         }
         "space" => " ".into(),
+        // A character the layout produced (AltGr on Windows) inserts as text, even when
+        // Ctrl is reported with it: masking it would send a control byte instead.
+        _ if k.key_char.is_some() => k.key_char.clone()?,
         key if k.ctrl && key.len() == 1 => char::from(key.as_bytes()[0] & 31).to_string(),
-        _ => k.key_char.clone()?,
+        _ => return None,
     };
     Some(data.into_bytes())
 }
@@ -380,6 +384,20 @@ mod tests {
         assert!(
             key_bytes(normal, &key("v", true), None).is_none(),
             "paste without clipboard"
+        );
+        assert_eq!(
+            key_bytes(
+                normal,
+                &KeyInput {
+                    key: "@".into(),
+                    key_char: Some("@".into()),
+                    ctrl: true
+                },
+                None
+            )
+            .unwrap(),
+            b"@",
+            "layout text inserts even when Ctrl is reported with it"
         );
     }
 

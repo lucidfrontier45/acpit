@@ -9,7 +9,7 @@ use rune::Tx;
 
 use super::AppState;
 use crate::model::events::Event;
-use crate::model::git::{Operation, Outcome};
+use crate::model::git::{DiffText, Operation, Outcome};
 
 /// Delay before a status refresh runs so bursts of watcher events coalesce.
 const REFRESH_DELAY: Duration = Duration::from_millis(250);
@@ -52,12 +52,16 @@ impl AppState {
         self.spawn_request(
             async move {
                 if untracked {
+                    // Untracked files have no patch: send the contents as raw text.
                     client
                         .read_text_file(&path)
                         .await
-                        .map(|text| format!("New file: {path}\n{text}"))
+                        .map(|text| DiffText::Raw(format!("New file: {path}\n{text}")))
                 } else {
-                    client.git_diff(Some(&path), staged).await
+                    client
+                        .git_diff(Some(&path), staged)
+                        .await
+                        .map(DiffText::Patch)
                 }
                 .map_err(|e| e.to_string())
             },

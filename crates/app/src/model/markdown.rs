@@ -308,14 +308,21 @@ pub(crate) async fn load_images(
 }
 
 /// Applies a watcher notification to the cache. Returns true when the preview must be
-/// re-parsed (every image was dropped, or a load is still pending). `pending` says whether
-/// an earlier parse has not landed yet.
-pub(crate) fn invalidate(cache: &mut ImageCache, changes: &[String], pending: bool) -> bool {
-    let reload = changes.is_empty() || cache.keys().any(|key| affected(changes, key)) || pending;
+/// re-parsed: a full reload, or a change that touches a cached image key.
+pub(crate) fn invalidate(cache: &mut ImageCache, changes: &[String]) -> bool {
+    let reload = changes.is_empty() || cache.keys().any(|key| affected(changes, key));
     if reload {
         cache.retain(|key, _| !affected(changes, key));
     }
     reload
+}
+
+/// Drops the images of a finished job that a change touched while it was running. Returns
+/// true when anything was dropped, so the caller re-parses to load the current bytes.
+pub(crate) fn retain_unaffected(images: &mut ImageCache, changes: &[String]) -> bool {
+    let before = images.len();
+    images.retain(|key, _| !affected(changes, key));
+    images.len() != before
 }
 
 #[cfg(test)]
@@ -431,21 +438,36 @@ mod tests {
         let mut cache = ImageCache::new();
         cache.insert("photos/a.png".into(), Some((Arc::new(vec![1]), 1)));
         cache.insert("b.png".into(), None);
-        assert!(invalidate(&mut cache, &[], false), "full reload");
+        assert!(invalidate(&mut cache, &[]), "full reload");
         assert!(cache.is_empty());
         cache.insert("photos/a.png".into(), None);
-        assert!(invalidate(&mut cache, &["photos".into()], false));
+        assert!(invalidate(&mut cache, &["photos".into()]));
         assert!(!cache.contains_key("photos/a.png"));
         cache.insert("b.png".into(), None);
         assert!(
-            !invalidate(&mut cache, &["other.md".into()], false),
+            !invalidate(&mut cache, &["other.md".into()]),
             "unrelated change keeps images"
         );
         assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn a_finished_job_keeps_images_no_change_touched() {
+        let mut images = ImageCache::new();
+        images.insert("photos/a.png".into(), Some((Arc::new(vec![1]), 1)));
+        images.insert("b.png".into(), None);
         assert!(
-            invalidate(&mut cache, &["other.md".into()], true),
-            "pending parse restarts"
+            !retain_unaffected(&mut images, &["other.md".into()]),
+            "unrelated changes keep every image"
         );
-        assert_eq!(cache.len(), 1, "unrelated images survive the re-parse");
+        assert_eq!(images.len(), 2);
+        assert!(retain_unaffected(&mut images, &["photos".into()]));
+        assert_eq!(
+            images.keys().collect::<Vec<_>>(),
+            ["b.png"],
+            "the touched image is dropped for a re-parse"
+        );
+        assert!(retain_unaffected(&mut images, &[]), "full reload");
+        assert!(images.is_empty());
     }
 }

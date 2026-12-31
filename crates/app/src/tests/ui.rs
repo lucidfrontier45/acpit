@@ -15,6 +15,7 @@ fn runtime() -> Runtime<AppState> {
         0,
         Event::FileOpened {
             path: "note.txt".into(),
+            request: 0,
             result: Ok(String::new()),
         },
     );

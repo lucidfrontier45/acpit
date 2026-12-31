@@ -175,7 +175,7 @@ fn tabs(s: &AppState, k: &Kit, p: Palette) -> El {
                 }))
                 .child(action(k, &format!("tab:{i}"), &name, move |s, tx| {
                     s.dismiss_diff();
-                    s.tabs.select(i);
+                    s.select_tab(i);
                     s.focus_editor(tx)
                 }))
                 .children((i > 0).then(|| {

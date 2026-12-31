@@ -64,6 +64,14 @@ impl Tabs {
         self.active
     }
 
+    /// Appends a newly read document without changing the active tab. Returns its index.
+    pub(crate) fn add(&mut self, path: String) -> usize {
+        let active = self.active;
+        let index = self.push(path);
+        self.active = active;
+        index
+    }
+
     pub(crate) fn select(&mut self, index: usize) {
         self.active = index;
     }
@@ -134,6 +142,15 @@ mod tests {
         assert_eq!(tabs.tabs, vec!["Welcome", "d.md"]);
         tabs.truncate_to_welcome();
         assert_eq!((tabs.tabs.len(), tabs.active), (1, 0));
+    }
+
+    #[test]
+    fn adding_a_document_keeps_the_selection() {
+        let mut tabs = Tabs::new();
+        assert_eq!(tabs.push("a.md".into()), 1);
+        assert_eq!(tabs.add("b.md".into()), 2);
+        assert_eq!(tabs.active, 1, "the active tab does not move");
+        assert_eq!(tabs.tabs, vec!["Welcome", "a.md", "b.md"]);
     }
 
     #[test]

@@ -179,6 +179,7 @@ impl AppState {
     fn remove_tab(&mut self, index: usize, tx: &mut Tx) {
         self.files.remove(index - 1);
         self.tabs.close(index);
+        self.next_selection();
         tx.instant();
     }
 

@@ -63,6 +63,29 @@ impl Console {
     }
 }
 
+/// Maps a toolkit key event to the terminal's key input. Layout text (AltGr on Windows,
+/// Cmd+Space) inserts as text; only a real command chord becomes a control byte.
+pub(crate) fn key_input(event: &KeyEvent) -> KeyInput {
+    let chord = event.mods.ctrl || event.mods.cmd;
+    match &event.key {
+        Key::Text(text) => KeyInput {
+            key: text.to_lowercase(),
+            key_char: Some(text.clone()),
+            ctrl: false,
+        },
+        Key::Command(c) => KeyInput {
+            key: c.to_string(),
+            key_char: None,
+            ctrl: chord,
+        },
+        other => KeyInput {
+            key: format!("{other:?}").to_lowercase(),
+            key_char: None,
+            ctrl: chord,
+        },
+    }
+}
+
 impl AppState {
     pub(crate) fn toggle_panel(&mut self, tx: &mut Tx) {
         if !self.panel && self.shells.is_empty() {
@@ -70,6 +93,7 @@ impl AppState {
             return;
         }
         self.panel = !self.panel;
+        self.next_selection();
         if self.panel {
             tx.focus("terminal", false)
         } else {
@@ -92,6 +116,8 @@ impl AppState {
         self.shells
             .push(Console::new(id, TerminalModel::new(size, commands)));
         self.panel = true;
+        // Same counter as `next_selection`, inlined because `jobs` is still borrowed.
+        self.select_id += 1;
         tx.focus("terminal", false);
         let bridge = self.bridge.handle();
         let generation = self.generation;
@@ -120,6 +146,7 @@ impl AppState {
     pub(crate) fn close_shell(&mut self, i: usize, tx: &mut Tx) {
         self.active_shell =
             crate::model::session::remove_console(&mut self.shells, self.active_shell, i);
+        self.next_selection();
         if self.shells.is_empty() {
             self.panel = false;
             self.focus_editor(tx)
@@ -148,18 +175,6 @@ impl AppState {
             tx.read_clipboard(move |s: &mut AppState, c, _| s.paste_shell(id, c.text()));
             return true;
         }
-        let (key, key_char) = match &event.key {
-            Key::Command(c) => (c.to_string(), None),
-            Key::Text(t) => (t.to_lowercase(), Some(t.clone())),
-            k => (format!("{k:?}").to_lowercase(), None),
-        };
-        shell.grid_mut().key(
-            &KeyInput {
-                key,
-                key_char,
-                ctrl: event.mods.ctrl || event.mods.cmd,
-            },
-            None,
-        )
+        shell.grid_mut().key(&key_input(event), None)
     }
 }

@@ -139,6 +139,9 @@ pub(crate) struct AppState {
     status_job: Option<tokio::task::AbortHandle>,
     status_id: u64,
     diff_id: u64,
+    /// Latest selection or focus intent; a file read only takes over the tab strip when it
+    /// still matches.
+    select_id: u64,
     pub(crate) prompt: Option<Prompt>,
     pub(crate) notice: Option<Notice>,
     /// Positional folder argument captured at launch and opened after the first frame.
@@ -178,6 +181,7 @@ impl AppState {
             status_job: None,
             status_id: 0,
             diff_id: 0,
+            select_id: 0,
             prompt: None,
             notice: None,
             folder_arg: None,
@@ -226,6 +230,23 @@ impl AppState {
     #[cfg(test)]
     pub(crate) fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Records a selection or focus intent and returns its id.
+    pub(super) fn next_selection(&mut self) -> u64 {
+        self.select_id += 1;
+        self.select_id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selection_id(&self) -> u64 {
+        self.select_id
+    }
+
+    /// Selects a tab the user picked, superseding file reads still in flight.
+    pub(crate) fn select_tab(&mut self, index: usize) {
+        self.next_selection();
+        self.tabs.select(index);
     }
 
     /// Spawns a runtime request carrying the current generation.
@@ -403,7 +424,11 @@ impl AppState {
         match event {
             Event::Connect(result) => self.connect_result(result, tx),
             Event::DirListed { path, result } => self.dir_listed(path, result, tx),
-            Event::FileOpened { path, result } => self.file_opened(path, result, tx),
+            Event::FileOpened {
+                path,
+                request,
+                result,
+            } => self.file_opened(path, request, result, tx),
             Event::FileSaved {
                 path,
                 snapshot,
@@ -422,13 +447,21 @@ impl AppState {
                 if id != self.diff_id {
                     return;
                 }
-                self.diff.set_files(
-                    result
-                        .as_deref()
-                        .map(rune_kit::diff::parse)
-                        .unwrap_or_default(),
-                );
-                self.git.diff = Some(result.unwrap_or_else(|e| e));
+                // Only a Git patch goes through the parser: raw file contents render as text.
+                let (files, text) = match result {
+                    Ok(diff) => {
+                        let files = match &diff {
+                            crate::model::git::DiffText::Patch(patch) => {
+                                rune_kit::diff::parse(patch)
+                            }
+                            crate::model::git::DiffText::Raw(_) => Vec::new(),
+                        };
+                        (files, diff.text().to_owned())
+                    }
+                    Err(error) => (Vec::new(), error),
+                };
+                self.diff.set_files(files);
+                self.git.diff = Some(text);
                 tx.instant();
             }
             Event::Output(id, data, ack) => {
@@ -548,11 +581,13 @@ pub(crate) fn on_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx) -> bool {
         (Key::Command('j'), false) => s.toggle_panel(tx),
         (Key::Command('j'), true) => s.new_shell(tx),
         (Key::Command('1'), false) => {
+            s.next_selection();
             s.dismiss_diff();
             s.focus_editor(tx)
         }
         (Key::Tab, _) if e.mods.ctrl => {
             if s.tabs.next() {
+                s.next_selection();
                 s.dismiss_diff();
                 s.focus_editor(tx)
             }

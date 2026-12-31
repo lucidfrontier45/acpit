@@ -59,6 +59,7 @@ impl AppState {
 
     /// Opens a document tab, reading the file if it is not open yet.
     pub(crate) fn open_file(&mut self, path: String) {
+        let request = self.next_selection();
         if let Open::Existing(index) = self.tabs.open(&path) {
             self.tabs.select(index);
             return;
@@ -76,6 +77,7 @@ impl AppState {
             },
             move |result| Event::FileOpened {
                 path: path.clone(),
+                request,
                 result,
             },
         );
@@ -84,20 +86,26 @@ impl AppState {
     pub(super) fn file_opened(
         &mut self,
         path: String,
+        request: u64,
         result: Result<String, String>,
         tx: &mut Tx,
     ) {
         match result {
             Ok(text) => {
-                match self.tabs.open(&path) {
-                    Open::Existing(index) => self.tabs.select(index),
+                let index = match self.tabs.open(&path) {
+                    Open::Existing(index) => index,
                     Open::New => {
-                        self.tabs.push(path);
+                        let index = self.tabs.add(path);
                         self.files.push(Document::new(text));
                         self.parse_preview(self.files.len() - 1);
+                        index
                     }
+                };
+                // A newer selection owns the tab strip: an older read only adds its document.
+                if request == self.select_id {
+                    self.tabs.select(index);
+                    self.focus_editor(tx);
                 }
-                self.focus_editor(tx);
                 tx.instant();
             }
             Err(error) => self.notify_at(error, tx),

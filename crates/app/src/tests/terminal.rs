@@ -5,6 +5,7 @@ use crate::model::terminal::{Command, Replies, SizeCells, drive, pump};
 use alacritty_terminal::{
     Term,
     grid::{Dimensions, Scroll},
+    term::TermMode,
     vte::ansi::Processor,
 };
 use tokio::sync::mpsc;
@@ -83,6 +84,48 @@ async fn dropping_terminal_tab_closes_actor_while_shell_is_running() {
     assert_eq!(result.unwrap(), "Closed");
     connection.client.shutdown().await.unwrap();
 }
+#[test]
+fn altgr_text_inserts_while_ctrl_c_interrupts() {
+    use crate::model::terminal::key_bytes;
+    use crate::state::console::key_input;
+    use rune::{Key, KeyEvent, Mods};
+
+    // Windows Left Ctrl + Left Alt + Q on a German layout arrives as text "@" with the
+    // command flags still set: it must insert "@", not NUL.
+    let altgr = KeyEvent {
+        key: Key::Text("@".into()),
+        mods: Mods {
+            ctrl: true,
+            alt: true,
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    let input = key_input(&altgr);
+    assert_eq!(input.key_char.as_deref(), Some("@"));
+    assert!(!input.ctrl);
+    assert_eq!(
+        key_bytes(TermMode::NONE, &input, None).unwrap(),
+        b"@",
+        "layout text is never masked into a control byte"
+    );
+
+    let interrupt = KeyEvent {
+        key: Key::Command('c'),
+        mods: Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    let input = key_input(&interrupt);
+    assert_eq!(
+        key_bytes(TermMode::NONE, &input, None).unwrap(),
+        b"\x03",
+        "Ctrl+C still interrupts"
+    );
+}
+
 #[test]
 fn full_width_combining_and_output_flood_keep_cursor_alignment() {
     use crate::model::terminal::TerminalModel;

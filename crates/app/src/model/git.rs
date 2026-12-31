@@ -34,6 +34,24 @@ impl Operation {
     }
 }
 
+/// Text a diff request produced. An untracked file comes back as its raw contents, not
+/// as a Git patch, so it must never reach the patch parser.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DiffText {
+    /// Unified diff from Git.
+    Patch(String),
+    /// Untracked file contents, shown verbatim.
+    Raw(String),
+}
+
+impl DiffText {
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Self::Patch(text) | Self::Raw(text) => text,
+        }
+    }
+}
+
 /// What the UI does after an operation finished.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -183,6 +201,15 @@ mod tests {
         assert_eq!(state.error.as_deref(), Some("Not a Git repository"));
         state.apply_status(Err("other".into()));
         assert_eq!(state.error.as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn raw_and_patch_diff_text_are_distinguished() {
+        let patch = DiffText::Patch("diff --git a/x b/x".into());
+        let raw = DiffText::Raw("New file: x\nbody".into());
+        assert_eq!(patch.text(), "diff --git a/x b/x");
+        assert_eq!(raw.text(), "New file: x\nbody");
+        assert_ne!(patch, raw);
     }
 
     #[test]

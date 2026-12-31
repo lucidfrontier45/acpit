@@ -15,6 +15,21 @@ pub(crate) struct Preview {
     cache: ImageCache,
     job: Option<tokio::task::AbortHandle>,
     revision: u64,
+    /// Watcher notifications that landed while the job was running; empty paths mean a
+    /// full reload. They are judged against the result instead of aborting the job, so
+    /// unrelated writes cannot keep a preview blank.
+    pending: Option<Vec<String>>,
+}
+
+impl Preview {
+    /// Remembers a notification for the running job. Empty paths mark a full reload.
+    fn note_change(&mut self, paths: &[String]) {
+        match &mut self.pending {
+            None => self.pending = Some(paths.to_vec()),
+            Some(pending) if pending.is_empty() || paths.is_empty() => pending.clear(),
+            Some(pending) => pending.extend_from_slice(paths),
+        }
+    }
 }
 impl Drop for Preview {
     fn drop(&mut self) {
@@ -41,6 +56,10 @@ impl AppState {
         let preview = &mut doc.preview;
         if let Some(job) = preview.job.take() {
             job.abort()
+        }
+        // Fold the changes the aborted job recorded into the cache before re-parsing.
+        if let Some(changes) = preview.pending.take() {
+            markdown::invalidate(&mut preview.cache, &changes);
         }
         self.sequence += 1;
         let revision = self.sequence;
@@ -74,7 +93,11 @@ impl AppState {
     pub(super) fn invalidate_previews(&mut self, paths: &[String]) {
         for i in 0..self.files.len() {
             let preview = &mut self.files[i].preview;
-            if markdown::invalidate(&mut preview.cache, paths, preview.job.is_some()) {
+            if preview.job.is_some() {
+                // A parse is already running: let it finish and judge its images against
+                // these changes instead of restarting the debounce on every notification.
+                preview.note_change(paths);
+            } else if markdown::invalidate(&mut preview.cache, paths) {
                 self.parse_preview(i)
             }
         }
@@ -89,14 +112,21 @@ impl AppState {
         let Some(i) = self.tabs.find(&path) else {
             return;
         };
-        let preview = &mut self.files[i - 1].preview;
+        let index = i - 1;
+        let preview = &mut self.files[index].preview;
         if revision != preview.revision {
             return;
         }
         preview.job = None;
+        let pending = preview.pending.take();
         match result {
-            Ok((blocks, images)) => {
+            Ok((blocks, mut images)) => {
                 preview.blocks = blocks;
+                // Images a change touched while the job ran are not accepted: re-parse for
+                // the current bytes and keep the untouched ones cached.
+                let stale = pending
+                    .as_deref()
+                    .is_some_and(|changes| markdown::retain_unaffected(&mut images, changes));
                 preview.images.clear();
                 if let Some(cache) = &self.image_cache {
                     for (key, value) in &images {
@@ -108,6 +138,9 @@ impl AppState {
                     }
                 }
                 preview.cache = images;
+                if stale {
+                    self.parse_preview(index)
+                }
             }
             Err(error) => self.notify_at(error, tx),
         }

@@ -30,11 +30,13 @@ fn wait_until(state: &mut AppState, condition: impl Fn(&AppState) -> bool) -> bo
 }
 
 fn opened_document(state: &mut AppState, path: &str, text: &str) {
+    let request = state.selection_id();
     let mut tx = Tx::at(0.0);
     state.bridge.handle().send(
         state.generation(),
         Event::FileOpened {
             path: path.into(),
+            request,
             result: Ok(text.into()),
         },
     );
@@ -353,6 +355,50 @@ fn two_shells_receive_independent_output_and_close_on_switch() {
 }
 
 #[test]
+fn a_late_file_read_does_not_take_over_the_selected_tab() {
+    let mut state = AppState::without_runtime();
+    let mut tx = Tx::at(0.0);
+    opened_document(&mut state, "a.md", "A");
+    opened_document(&mut state, "b.md", "B");
+    assert_eq!(state.tabs.active_path(), Some("b.md"));
+
+    // Start opening C, then select B again before the read lands.
+    state.open_file("c.md".into());
+    let request = state.selection_id();
+    state.select_tab(2);
+    assert_eq!(state.tabs.active_path(), Some("b.md"));
+    state.bridge.handle().send(
+        state.generation(),
+        Event::FileOpened {
+            path: "c.md".into(),
+            request,
+            result: Ok("C".into()),
+        },
+    );
+    assert!(poll(&mut state, 0.0, &mut tx));
+    assert_eq!(state.tabs.tabs, vec!["Welcome", "a.md", "b.md", "c.md"]);
+    assert_eq!(
+        state.tabs.active_path(),
+        Some("b.md"),
+        "the older read adds its document without stealing the selection"
+    );
+
+    // A read that still matches the latest selection activates its tab.
+    state.open_file("d.md".into());
+    let request = state.selection_id();
+    state.bridge.handle().send(
+        state.generation(),
+        Event::FileOpened {
+            path: "d.md".into(),
+            request,
+            result: Ok("D".into()),
+        },
+    );
+    assert!(poll(&mut state, 0.0, &mut tx));
+    assert_eq!(state.tabs.active_path(), Some("d.md"));
+}
+
+#[test]
 fn closed_document_does_not_accept_old_disk_reads() {
     let mut state = AppState::without_runtime();
     let mut tx = Tx::at(0.);
@@ -369,6 +415,68 @@ fn closed_document_does_not_accept_old_disk_reads() {
     );
     poll(&mut state, 0., &mut tx);
     assert_eq!(state.files[0].buffer.text, "current");
+}
+
+#[test]
+fn unrelated_watcher_notifications_do_not_starve_the_preview() {
+    use crate::model::markdown::Block;
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::new();
+    let mut tx = Tx::at(0.);
+    state.request_switch(dir.path().to_owned(), &mut tx);
+    assert!(wait_until(&mut state, AppState::connected));
+    opened_document(&mut state, "example.md", "# Heading\n\nBody");
+    state.parse_preview(0);
+
+    // Unrelated notifications keep arriving every 30 ms; the preview must still appear.
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < deadline && state.files[0].preview.blocks.is_empty() {
+        state.bridge.handle().send(
+            state.generation(),
+            Event::Watcher(vec!["activity.log".into()]),
+        );
+        poll(&mut state, 0.0, &mut tx);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(
+        matches!(
+            state.files[0].preview.blocks.first(),
+            Some(Block::Text(title, 1)) if title.text == "Heading"
+        ),
+        "the running parse must not be restarted by unrelated notifications"
+    );
+    state.request_quit(&mut tx);
+    state.answer_prompt(true, &mut tx);
+    assert!(wait_until(&mut state, |s| s.phase == Phase::Idle));
+}
+
+#[test]
+fn an_untracked_diff_is_rendered_verbatim() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = "before\n--- a/test\n+++ b/test\n@@ -1 +1 @@\n-x\n+y\nafter\n";
+    std::fs::write(dir.path().join("example.patch"), content).unwrap();
+    let mut state = AppState::new();
+    let mut tx = Tx::at(0.);
+    state.request_switch(dir.path().to_owned(), &mut tx);
+    assert!(wait_until(&mut state, AppState::connected));
+    state.show_diff("example.patch".into(), false, true);
+    assert!(wait_until(&mut state, |s| {
+        s.git.diff.as_deref() != Some("Loading…") && s.git.diff.is_some()
+    }));
+    assert!(
+        !rune_kit::diff::parse(content).is_empty(),
+        "the fixture must look like a patch to the parser"
+    );
+    assert_eq!(
+        state.git.diff.as_deref(),
+        Some(format!("New file: example.patch\n{content}").as_str())
+    );
+    assert!(
+        state.diff.files().is_empty(),
+        "raw contents must not reach the patch parser"
+    );
+    state.request_quit(&mut tx);
+    assert!(wait_until(&mut state, |s| s.phase == Phase::Idle));
 }
 
 #[test]
