@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use acpit_host_core::HostCore;
-use acpit_protocol::{FileEntry, GitFileStatus, RpcError, RpcResult};
+use acpit_protocol::{FileEntry, GitFileStatus, RpcResult};
 use async_trait::async_trait;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -50,12 +50,6 @@ impl LocalWorkspaceClient {
             }
         }
     }
-}
-
-fn acp_unsupported<T>() -> RpcResult<T> {
-    Err(RpcError::unsupported(
-        "ACP agent integration is not available in Phase 1a",
-    ))
 }
 
 #[async_trait]
@@ -135,7 +129,7 @@ impl WorkspaceClient for LocalWorkspaceClient {
     }
 
     async fn subscribe_acp(&self) -> RpcResult<mpsc::Receiver<AcpEvent>> {
-        acp_unsupported()
+        self.host.subscribe_acp().await
     }
 
     async fn acp_spawn(

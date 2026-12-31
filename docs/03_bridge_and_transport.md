@@ -11,7 +11,16 @@ Phase 1c では CLI と Rune UI が同じローカル実装を利用する。UI 
 購読とタブを破棄し、旧クライアントの `shutdown` 完了後に次のクライアントを開く。
 UI は wire ID や host-core の内部ハンドルを保持しない。
 
-Phase 1a では transport に [WorkspaceClient と TerminalSession](./04_ui_integration.md) を置く。LocalWorkspaceClient は Arc<HostCore> に直接委譲し、シリアライズしない。ping は seq を返し、ACP は Unsupported。shutdown は冪等で、最後の所有者の Drop は停止を要求する。
+transport に [WorkspaceClient と TerminalSession](./04_ui_integration.md) を置く。LocalWorkspaceClient は Arc<HostCore> に直接委譲し、シリアライズしない。ping は seq を返す。shutdown は冪等で、最後の所有者の Drop は停止を要求する。
+
+**Phase 2 の ACP セッション設計**
+
+- ローカルの受信キューは 32 件、送信キューは 8 件。送信は実際に書き込んでから成功を返す。書き込みと送信キュー待ちは各 10 秒。初期化・セッション生成は各 30 秒、プロンプトは 10 分、キャンセル後は 15 秒。異常は Failed または経路切断として扱う。
+- CLI の既定は `acpit --workspace . acp`。Ctrl+C は生成停止、/new は再起動、/quit は終了。番号で承認を選択し、非対話・単発実行では承認を自動許可しない。
+
+- CLI と UI は共通の transport セッションを使う。停止中 → 起動中（subscribe_acp → acp_spawn → initialize → session/new）→ 待機中 → 生成中 → 待機中。生成中のみ session/cancel を送り、元の prompt の完了を待つ。新規セッションでは旧セッションの応答を混在させない。
+- プロセスごとに受信者は 1 つ。AcpEvent::Message で応答・通知・承認要求を受け、acp_send で要求・通知・承認結果を送る。承認待ちは要求 ID ごとに保持し、二重応答と自動許可を禁止する。
+- 正常な終了通知は AcpEvent::Exited。受信経路の予期しない閉鎖も切断として扱い、待機中の要求を失敗させる。停止中・異常終了時も acp_stop は冪等。再起動時は再購読する。
 
 | 対象 | 配送 | 遅延・終了時の扱い |
 |---|---|---|

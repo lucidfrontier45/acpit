@@ -1,6 +1,6 @@
 # Rune UI 層統合 (`crates/app`)
 
-Phase 1c の対象はローカルフォルダ。WSL / SSH と ACP UI は後続フェーズの設計であり、現在の接続先ではない。
+ローカルフォルダで Rune と ACP v1 を利用できる。WSL / SSH は後続フェーズ。
 
 ## Windows GNU でのビルド・検証
 
@@ -13,7 +13,7 @@ cargo test --locked -p acpit-app
 powershell -NoProfile -ExecutionPolicy Bypass -File crates/app/scripts/headless.ps1
 ```
 
-最後のスクリプトは一時 Git リポジトリを作り、Rune の `--realtime --script --tree --snap` で 10 画面を確認する。`target/acpit/headless/` に操作 JSON・PNG・要素ツリーを出力し、対象のキー・ロール・寸法や編集結果を検査する。端末シナリオは既定シェルを実際に起動する。スクリプトのフォルダ選択はダイアログ応答を模擬する。実機では IME の未確定表示・確定・取消、OS クリップボード、フォルダ選択、高 DPI、アイドル負荷も確認する。
+最後のスクリプトは一時 Git リポジトリを作り、Rune の `--realtime --script --tree --snap` で 11 画面（ACP ペインはエージェントを起動せず確認）を確認する。`target/acpit/headless/` に操作 JSON・PNG・要素ツリーを出力し、対象のキー・ロール・寸法や編集結果を検査する。端末シナリオは既定シェルを実際に起動する。スクリプトのフォルダ選択はダイアログ応答を模擬する。実機では IME の未確定表示・確定・取消、OS クリップボード、フォルダ選択、高 DPI、アイドル負荷も確認する。
 
 ## Rune の更新と配布
 
@@ -70,7 +70,7 @@ pub trait WorkspaceClient: Send + Sync {
     // Terminal
     async fn term_open(&self, cols: u16, rows: u16, cwd: Option<String>, cmd: Option<Vec<String>>) -> Result<TerminalSession>;
 
-    // ACP（Phase 1a は Unsupported）
+    // ACP v1（ローカル）
     async fn subscribe_acp(&self) -> Result<mpsc::Receiver<AcpEvent>>;
     async fn acp_spawn(&self, command: String, args: Vec<String>, env: HashMap<String, String>) -> Result<()>;
     async fn acp_send(&self, json: String) -> Result<()>;
@@ -110,7 +110,12 @@ workspace がリポジトリの一部でも表示・操作はその範囲に限�
 - タブごとに term_open でセッションを作る。recv の Output を alacritty_terminalへ渡し、入力とカーソル位置応答を session.input へ返す。ヘッドレス用 responder と二重応答しない。
 - 列数・行数が変化した場合だけ session.resize を呼ぶ。Exit で終了状態を表示する。Timeout 時は出力欠落の可能性を表示する。タブを閉じるときは session.close を呼ぶ。
 
-### D. ACP クライアント UI（Phase 2 以降）
+### D. ACP クライアント UI（Phase 2）
+
+- 認証済みの pi-bolt を PATH に用意し、信頼するフォルダで ACP → Start pi-bolt を選ぶ。右ペインは境界ドラッグで幅変更、× は非表示のみ。Stop はプロセスを終了し、New は起動し直して履歴をリセットする。
+- 複数行入力は Send で送信。Cancel generation で生成停止（接続維持）。Latest ↓ で末尾追従を再開。Markdown のコードは Copy code でコピー。思考やツールのカードを押して詳細を開く。
+- pi-bolt の default モードは直接ファイル変更・コマンド実行が可能。明示的な承認要求だけがカードになる。未選択での Cancel は選択肢による拒否とは区別する。ACP terminal の出力は読み取り専用タブ、エージェント自身が実行した操作は提供されたツール通知で確認する。
+- ファイル監視・Git 更新は通常の外部変更と共通。未保存編集との競合は上書きしない。ワークスペース切り替えで chat をリセットし、古い世代の通知は破棄する。
 - **チャット & ストリーミング**: `subscribe_acp()` の専用受信先で受け取る AcpMessage の JSON-RPC 通知をパースし、エージェントの思考過程・ツール実行状況・Markdown 形式の回答をリアルタイム描画する。
 - **ユーザー承認（Permission）ダイアログ**:
   エージェントから `session/request_permission` が届いたら、対象ファイルや実行コマンド・Diff をモーダル（またはインラインカード）で提示し、ユーザーの「許可 / 拒否」の選択結果を JSON-RPC レスポンスとして `client.acp_send` で返す。

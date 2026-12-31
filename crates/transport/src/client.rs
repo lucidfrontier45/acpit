@@ -40,7 +40,7 @@ pub trait WorkspaceClient: Send + Sync {
         cmd: Option<Vec<String>>,
     ) -> RpcResult<TerminalSession>;
 
-    // ACP (Phase 1a: Unsupported)
+    // ACP: subscribe before spawning; one receiver per agent.
     async fn subscribe_acp(&self) -> RpcResult<mpsc::Receiver<AcpEvent>>;
     async fn acp_spawn(
         &self,

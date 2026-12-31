@@ -5,7 +5,7 @@ use super::*;
 use crate::model::markdown::{Block, RichText, local_image};
 use rune::{Link, Span, rich};
 
-fn inline(r: &RichText, size: f32, p: Palette, code: bool) -> El {
+pub(super) fn inline(r: &RichText, size: f32, p: Palette, code: bool) -> El {
     let spans = r
         .spans
         .iter()

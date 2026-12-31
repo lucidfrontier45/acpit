@@ -10,6 +10,10 @@ use crate::workspace::Connection;
 
 /// Result of the Tokio side of a workspace switch or shutdown.
 pub(crate) enum Event {
+    Chat(
+        crate::state::chat::Notice,
+        Option<tokio::sync::OwnedSemaphorePermit>,
+    ),
     /// `Ok(Some)`: connected to a root. `Ok(None)`: shut down without opening a new root.
     Connect(Result<Option<Connection>, String>),
     DirListed {

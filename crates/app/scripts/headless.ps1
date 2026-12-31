@@ -53,6 +53,7 @@ try {
     Check editor ($edit + (Tap 2.65 "preview-toggle")) 3 "edit:demo.md" textbox
     Check git ($open + (Tap 1.5 git) + (Tap 2.0 "diff:Changes:demo.md")) 2.9 git-diff group
     Check terminal $term 2.5 terminal button
+    Check acp ($open + (Tap 1.4 "acp-toggle")) 2.5 acp-start button
     Check settings @((Tap 0.2 settings)) 0.7 done button
     Check unsaved ($edit + (Tap 2.65 "close:1")) 3.1 prompt-confirm button
     Check dark $md 2.4 preview group dark 2

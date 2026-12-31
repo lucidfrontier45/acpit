@@ -6,6 +6,7 @@
 //! All workspace decisions (connection transitions, prompts, notices, documents, explorer and
 //! git requests) live here so the view only builds elements and routes input.
 
+pub(crate) mod chat;
 pub(crate) mod console;
 mod documents;
 mod explorer;
@@ -107,6 +108,7 @@ pub(crate) struct Notice {
 }
 
 pub(crate) struct AppState {
+    pub(crate) chat: chat::Chat,
     pub(crate) bridge: Bridge,
     sequence: u64,
     image_cache: Option<rune::ImageCache>,
@@ -152,6 +154,7 @@ impl AppState {
     fn base(jobs: Option<Jobs>) -> Self {
         Self {
             bridge: Bridge::new(),
+            chat: Default::default(),
             jobs,
             sequence: 0,
             image_cache: None,
@@ -340,6 +343,7 @@ impl AppState {
         self.rows.clear();
         self.panel = false;
         self.shells.clear();
+        self.chat = Default::default();
         self.active_shell = 0;
         self.git = GitState::default();
         self.git_message = TextEdit::new("");
@@ -423,6 +427,7 @@ impl AppState {
     fn apply(&mut self, event: Event, tx: &mut Tx) {
         match event {
             Event::Connect(result) => self.connect_result(result, tx),
+            Event::Chat(notice, _permit) => self.chat_notice(notice),
             Event::DirListed { path, result } => self.dir_listed(path, result, tx),
             Event::FileOpened {
                 path,

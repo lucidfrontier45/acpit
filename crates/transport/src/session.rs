@@ -18,12 +18,7 @@ pub enum TerminalEvent {
     Exit { code: Option<i32> },
 }
 
-/// Events delivered by the ACP subscription (Phase 2).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AcpEvent {
-    Message(String),
-    Exited { code: Option<i32> },
-}
+pub use acpit_host_core::acp::AcpEvent;
 
 /// Handle to a single terminal session. The wire term id stays private.
 pub struct TerminalSession {

@@ -116,4 +116,10 @@ pub enum StreamEvent {
 - 初期化時の root はホスト側の指定。操作対象（PTY の cwd を含む）はルート相対 POSIX パス。`.` はルート。コマンド引数そのものはパス変換しない。検証は [Host Core](./02_host_core.md) に従う。
 - `FileEntry { name, path, is_dir, is_symlink, size }`、`GitFileStatus { path, index, worktree, original_path }` のパスも同じ基準。Git の XY は各 char、旧パスは任意。GitDiff の path 省略は workspace 全体。
 - `FsChanged { paths: [] }` は変更範囲不明のため全再読込。PTY は同一 ID の出力順を維持し、正常終了時の最後は TermExit。ワイヤー上の ID はクライアントのセッション内に隠す。
-- Phase 1a では ACP 型は定義するが操作は Unsupported。配信経路は [Transport](./03_bridge_and_transport.md) に従い、全イベントを単一の broadcast に流さない。
+- Phase 2 の ACP は既存の AcpSpawn / AcpStop と AcpMessage / AcpExited を使い、外側の v1 ワイヤー型を変更しない。[Transport](./03_bridge_and_transport.md) の専用経路で配信する。
+
+### ACP 内側の通信契約（Phase 2）
+
+- ACP v1、UTF-8 の改行区切り JSON-RPC 2.0。1 行につき単一オブジェクト。本文上限 24 MiB（改行を除く）を読み込み中に検査する。MessagePack の 32 MiB 上限、FS テキストの 16 MiB 上限も独立して適用する。
+- 不正 UTF-8 は InvalidEncoding、不正な JSON-RPC は Protocol、上限超過は PayloadTooLarge。起動・購読の重複は Conflict、配送不能は Disconnected、応答期限超過は Timeout。エージェントの JSON-RPC error は同じ ID のまま呼び出し元に返す。
+- 双方向の要求 ID は別々に照合する。通知に応答しない。ACP から渡された絶対パスはホスト内で workspace 相対に変換し、通常のパス検証を省略しない。

@@ -3,6 +3,8 @@
 
 //! Headless CLI for a local workspace.
 
+mod acp;
+
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -28,6 +30,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Start a local Agent Client Protocol session
+    Acp(acp::Options),
     /// Check connectivity with the host
     Ping,
     /// List a directory (workspace-relative POSIX path)
@@ -106,13 +110,13 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> RpcResult<()> {
     let client: Arc<dyn WorkspaceClient> = Arc::new(LocalWorkspaceClient::open(&cli.workspace)?);
-    let execution = async {
-        tokio::select! {
-            result = dispatch(client.as_ref(), cli.command) => result,
-            _ = wait_for_interrupt() => Ok(()),
-        }
-    }
-    .await;
+    let execution = match cli.command {
+        Command::Acp(opts) => acp::run(client.clone(), &cli.workspace, opts).await,
+        command => tokio::select! {
+            result=dispatch(client.as_ref(),command)=>result,
+            _=wait_for_interrupt()=>Ok(()),
+        },
+    };
     let shutdown = client.shutdown().await;
     match (execution, shutdown) {
         (Err(err), _) => Err(err),
@@ -147,6 +151,7 @@ async fn wait_for_interrupt() {
 
 async fn dispatch(client: &dyn WorkspaceClient, command: Command) -> RpcResult<()> {
     match command {
+        Command::Acp(_) => unreachable!("ACP handles interrupts separately"),
         Command::Ping => {
             let pong = client.ping(1).await?;
             println!("pong {pong}");

@@ -77,6 +77,7 @@ acpit/
 - CLI と UI は同じ `LocalWorkspaceClient` 経由で FS・Git・PTY を利用する。WSL、SSH、ACP エージェントは後続フェーズ。
 
 ### Phase 2: ACPクライアント統合
+- ローカルの CLI（`acpit --workspace . acp`）と Rune UI（ACP → Start pi-bolt）は transport の共通セッションを使用。既定は `pi-bolt --acp`、単一セッション、履歴はメモリ内のみ。操作と権限の制約は [UI 層統合](./04_ui_integration.md) を参照。
 - `host-core` に ACP エージェントのプロセス管理と JSON-RPC 中継を実装
 - エージェントからの `fs/*` や `terminal/*` リクエストを `host-core` 内で処理・ルーティング
 - UI に ACP チャットペインとユーザー承認ダイアログ（`session/request_permission`）を実装

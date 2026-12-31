@@ -63,7 +63,7 @@ struct WaitOutcome {
 /// On Windows the child is placed in a job object with KILL_ON_JOB_CLOSE. Killing
 /// only the direct child leaves grandchildren (for example a CLI launched from the
 /// interactive shell) alive after the session ends.
-struct ProcessJob {
+pub(crate) struct ProcessJob {
     #[cfg(windows)]
     handle: Option<std::os::windows::io::OwnedHandle>,
 }
@@ -71,6 +71,11 @@ struct ProcessJob {
 impl ProcessJob {
     #[cfg(windows)]
     fn attach(child: &(dyn Child + Send + Sync)) -> Self {
+        Self::from_handle(child.as_raw_handle())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn from_handle(process: Option<std::os::windows::io::RawHandle>) -> Self {
         use std::ffi::c_void;
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 
@@ -122,7 +127,7 @@ impl ProcessJob {
             fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         }
 
-        let Some(process) = child.as_raw_handle() else {
+        let Some(process) = process else {
             return Self { handle: None };
         };
         // SAFETY: Passing null attributes/name and a zeroed structure is valid per the
@@ -275,6 +280,17 @@ impl TerminalManager {
         cwd: Option<String>,
         cmd: Option<Vec<String>>,
     ) -> RpcResult<TerminalHandle> {
+        self.open_with_env(cols, rows, cwd, cmd, Vec::new()).await
+    }
+
+    pub(crate) async fn open_with_env(
+        self: &Arc<Self>,
+        cols: u16,
+        rows: u16,
+        cwd: Option<String>,
+        cmd: Option<Vec<String>>,
+        env: Vec<(String, String)>,
+    ) -> RpcResult<TerminalHandle> {
         if self.shutting_down.load(Ordering::SeqCst) {
             return Err(RpcError::new(ErrorCode::Cancelled, "host is shutting down"));
         }
@@ -315,6 +331,9 @@ impl TerminalManager {
                 None => CommandBuilder::new_default_prog(),
             };
             builder.cwd(crate::paths::child_path(&dir));
+            for (key, value) in env {
+                builder.env(key, value);
+            }
             let master = pair.master;
             // Clone the reader and take the writer before spawning so a setup failure
             // cannot leave an unreferenced child process running.

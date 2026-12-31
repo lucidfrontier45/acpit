@@ -65,7 +65,15 @@ shutdown は冪等。要求後は新規操作（FS 読み書き、Git、購読�
 
 ## 5. ACP Agent Runner (`acp.rs`、Phase 2)
 
-Phase 1a は Unsupported を返すスタブのみ。以下は Phase 2 の仕様。
+FS の行指定は 1 起点。terminal/create は引数・環境変数・cwd を既存 PTY Manager に渡す。エージェントごとに最大 16 個の端末を所有し、出力履歴は末尾 1 MiB（指定時は最大 4 MiB）。terminal/output は切り詰めと終了状態を通知する。wait_for_exit は入出力を止めずに待つ。kill 後も release までは結果を参照できる。ConPTY のカーソル位置問い合わせはホストが応答する。
+
+Phase 2 の設計。ACP v1 は公式 Rust SDK 5.10.0 のスキーマ（agent-client-protocol-schema 1.26.1）を利用する。SDK 標準の行読み込みは改行まで無制限に確保し、不正 UTF-8 を置換するため、stdio は Tokio で上限付き・厳密な UTF-8 として扱う。
+
+- 1 workspace に同時に 1 プロセス。既定は command = pi-bolt、args = [--acp]、追加 env は空、cwd は workspace root。引数は配列で渡し、暗黙にシェルを通さない。環境変数の値やプロンプトをログに出さない。
+- stderr は stdout と別に排出する。停止・購読切断・workspace 終了時には承認待ちと関連 PTY を解放し、子プロセスの終了を回収する。
+- pi-bolt 1.12.0 で initialize（protocolVersion 1）、session/new、session/update を確認。loadSession、画像・埋め込みコンテキスト、MCP HTTP、session list/resume/close/delete/fork を広告。これらはクライアント側 FS・terminal の利用や承認要求の保証ではない。
+- ホストに委譲された処理には workspace 境界を適用する。エージェント自身の直接操作はこの制限や承認 UI の対象外であり、プロセスのサンドボックスではない。
+
 - **プロセス起動**: 指定されたコマンド・引数・環境変数で ACP エージェントを子プロセス起動し、`stdin` / `stdout`（改行区切り JSON-RPC 2.0）を非同期タスクで監視する。
 - **ログインシェル対応**: リモート環境で `PATH` が通らない問題（`nvm`, `cargo` 等）を防ぐため、必要に応じて `bash -lc "<cmd>"` 等でラップできるオプションを持つ。
 - **リクエストの振り分け（インターセプト）**:

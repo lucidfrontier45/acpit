@@ -7,6 +7,8 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+serde_json.workspace = true
+agent-client-protocol-schema.workspace = true
 acpit-protocol = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time", "process", "io-util", "fs", "macros"] }
 portable-pty = { workspace = true }

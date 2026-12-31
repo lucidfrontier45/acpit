@@ -39,7 +39,11 @@ pub(super) fn panel(s: &AppState, k: &Kit, p: Palette) -> El {
                 .scroll_x()
                 .grow(1.)
                 .children(s.shells.iter().enumerate().map(|(i, shell)| {
-                    let title = format!("Shell {}  {}", i + 1, shell.exit.as_deref().unwrap_or(""));
+                    let title = if shell.agent.is_some() {
+                        format!("ACP {} · Output", i + 1)
+                    } else {
+                        format!("Shell {}  {}", i + 1, shell.exit.as_deref().unwrap_or(""))
+                    };
                     row()
                         .key(format!("shell-item:{}", shell.id))
                         .center_y()

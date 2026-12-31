@@ -50,6 +50,47 @@ fn command(rt: &mut Runtime<AppState>, ch: char, shift: bool) {
     rt.frame(0.05);
 }
 #[test]
+fn chat_renders_and_answers_only_once() {
+    use crate::state::chat::{Command, Notice, Status};
+    use acpit_transport::acp::Update;
+    use serde_json::json;
+    let mut rt = runtime();
+    tap(&mut rt, "acp-toggle");
+    rt.frame(0.5);
+    assert!(rt.state.chat.pane.is_open());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    rt.state.chat.sender = Some(tx);
+    rt.state.chat.status = Status::Generating;
+    rt.state.chat_notice(Notice::Update(Update::Permission{id:json!(7),params:json!({
+        "toolCall":{"title":"Edit","content":[{"type":"diff","path":"test.txt","oldText":"a","newText":"b"}]},
+        "options":[{"optionId":"deny","name":"Reject","kind":"reject_once"}]
+    })}));
+    rt.invalidate();
+    rt.frame(0.5);
+    tap(&mut rt, "approve:0:0");
+    assert!(rt.find("approve:0:0").is_none());
+    rt.state.chat.answer(0, Some(0));
+    assert!(matches!(rx.try_recv(),Ok(Command::Answer(id,Some(choice))) if id==7&&choice=="deny"));
+    assert!(rx.try_recv().is_err());
+    rt.state.chat_notice(Notice::Update(Update::Terminal {
+        id: "term".into(),
+        data: b"hello".to_vec(),
+    }));
+    assert!(rt.state.panel);
+    assert_eq!(rt.state.shells[0].agent.as_deref(), Some("term"));
+    rt.state.chat_notice(Notice::Closed(None));
+    assert!(rt.state.chat.sender.is_none());
+    rt.state
+        .chat_notice(Notice::Markdown(crate::model::markdown::parse(&format!(
+            "{}\n\n~~~rs\nlet n=1;\n~~~",
+            "Long text ".repeat(128)
+        ))));
+    rt.invalidate();
+    rt.frame(0.6);
+    assert!(rt.find("acp-start").is_some());
+}
+
+#[test]
 fn unicode_input_history_and_modal_protection() {
     let mut rt = runtime();
     tap(&mut rt, "edit:note.txt");
