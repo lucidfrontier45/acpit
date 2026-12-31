@@ -1,29 +1,31 @@
-# コンポーネント設計: UI層統合 (`crates/app` / Markion ベース)
+# Rune UI 層統合 (`crates/app`)
 
-Markion のリッチな Markdown 編集・プレビュー機能を活かしつつ、`WorkspaceClient` トレイト越しにローカル・WSL・SSH のワークスペースを統合する。
+Phase 1c の対象はローカルフォルダ。WSL / SSH と ACP UI は後続フェーズの設計であり、現在の接続先ではない。
 
----
+## Windows GNU でのビルド・検証
 
-## Windows GNU での UI ビルド
-
-Rust 1.100+ の `x86_64-pc-windows-gnu` と MinGW に加え、D3D11 シェーダーの
-コンパイルに Windows SDK の **fxc.exe** が必要。SDK を自動検出できない場合は、
-同じ SDK の `d3dcompiler_47.dll` があるディレクトリ内の実行ファイルを指定する。
-Microsoft.Windows.SDK.CPP NuGet パッケージの `c/bin/<SDK バージョン>/x64/` も利用できる。
+Git、Rust 1.100 以降（`x86_64-pc-windows-gnu`）、MinGW-w64（`as`、`dlltool`）を用意する。初回は GitHub と crates.io への接続が必要。描画には DX12 を使用する。
 
 ```powershell
-# 自動検出できない場合のみ。パスは手元の SDK に合わせる。
-$env:GPUI_FXC_PATH = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe'
-cargo run -p acpit-app
-# 起動時にフォルダを直接指定する場合
-cargo run -p acpit-app -- 'D:\workspace\example'
+cargo build --locked -p acpit-app
+cargo run --locked -p acpit-app -- 'D:\workspace\example'
+cargo test --locked -p acpit-app
+powershell -NoProfile -ExecutionPolicy Bypass -File crates/app/scripts/headless.ps1
 ```
 
-GPUI は Markion v0.8.3 の `vendor/gpui` をリビジョン固定で参照する。
-初回取得には GitHub と crates.io への接続が必要。CLI 単体は
-`cargo build -p acpit` でビルドでき、シェーダーコンパイラは不要。
+最後のスクリプトは一時 Git リポジトリを作り、Rune の `--realtime --script --tree --snap` で 10 画面を確認する。`target/acpit/headless/` に操作 JSON・PNG・要素ツリーを出力し、対象のキー・ロール・寸法や編集結果を検査する。端末シナリオは既定シェルを実際に起動する。スクリプトのフォルダ選択はダイアログ応答を模擬する。実機では IME の未確定表示・確定・取消、OS クリップボード、フォルダ選択、高 DPI、アイドル負荷も確認する。
 
-## Phase 1b の操作（Windows）
+## Rune の更新と配布
+
+ルートの `[workspace.dependencies]` で `rune` と `rune-kit` の Git URL と 40 桁の `rev` を必ず揃える。現在は `2a85f95ec735d3b15c09b5d5226244d701a1394f`。変更後は `cargo check` で `Cargo.lock` を更新し、`cargo tree -p acpit-app`、ワークスペース検証、上記の画面検証、実機確認を行う。API は固定したリビジョンの Rust ソースとサンプルで確認する。配布物には `crates/app/assets/` の `LICENSE.rune`（MIT）、`LICENSE.markion`、`LICENSE.lucide` を含め、alacritty_terminal（Apache-2.0）など推移依存のライセンス・通知要件も確認する。
+
+## ランタイム
+
+`AppSpec` の初回描画後に `on_ready` から接続を開始する。`AppState` は `Idle → Opening → Connected → ShuttingDown` を管理する。Tokio の完了通知は `Bridge` と Rune の `Waker` を通じて `poll` が回収し、切り替え前の世代を破棄する。ファイル操作・Git・端末は `WorkspaceClient` 経由に限定する。保存や Git 操作中は終了・切り替えを拒否し、未保存時は確認する。終了時は `QuitResponse::Defer` で切断完了を待つ。
+
+`SplitView` と仮想化 `Sidebar`、タブ別 `TextEdit`、Git の `DiffView`、端末の `GridRow` を使う。Markdown は `pulldown-cmark` と `syntect` でバックグラウンド解析し、文書ごとの要求番号で古い結果を破棄する。
+
+## Phase 1c の操作（Windows）
 
 | 操作 | キーまたは手順 |
 |---|---|
@@ -36,14 +38,10 @@ GPUI は Markion v0.8.3 の `vendor/gpui` をリビジョン固定で参照す�
 | 設定 | Ctrl+, または歯車。System / Paper / Ink、エディタフォント、左右・下部パネルのサイズをセッション内で変更 |
 
 テキストファイルは UTF-8。拡張子 md / markdown はソースとプレビューの分割表示。
-未保存のタブには ● が付く。閉じる・切り替える・終了するときは、Cancel で編集に戻り
+未保存のタブには • が付く。閉じる・切り替える・終了するときは、Cancel で編集に戻り
 Ctrl+S で保存するか、Discard で破棄する。競合中の保存には明示的な上書き確認が必要。
 保存前に元の内容を再確認するが、外部プロセスと原子的な比較・書き込みは行わない。
 ツリーには作成・移動・削除操作はない。Git 操作には PATH 上の Git が必要。
-
-Markion の改変箇所は入力・テーマ・アイコン・プレビューに限定している。
-配布時は `crates/app/assets/LICENSE.markion` と `LICENSE.lucide`、GPUI と
-alacritty_terminal の Apache-2.0 ライセンスなど、各依存の必要な表示を同梱する。
 
 ## 1. `WorkspaceClient` トレイトによる疎結合化
 
@@ -95,7 +93,7 @@ pub trait WorkspaceClient: Send + Sync {
 
 ## 2. 各 UI 機能とリモート対応の勘所
 
-### A. リッチな Markdown Editor / Viewer（Markion ベース）
+### A. リッチな Markdown Editor / Viewer（Rune）
 - **リモート画像の表示**:
   Markdown 内に `![alt](./images/arch.png)` のような相対パス画像がある場合、ローカルのファイルパスとして直接読み込むと SSH/WSL 環境では表示できない。
   - **対策**: 文書から相対パスを解決し、`client.read_binary_file(resolved_path)` で取得する。PNG・JPEG・WebP・GIF は解決後のパスをキーに、文書ごとに合計 64 MiB（デコード前）までキャッシュする。クエリやフラグメントだけが異なる参照は共有し、参照が消えた画像や変更された画像は破棄する。上限超過、絶対パス、範囲外、未対応形式や読み込み失敗は代替表示にする。
@@ -104,12 +102,12 @@ pub trait WorkspaceClient: Send + Sync {
 
 ### B. ファイルビューワー & Git 統合
 - **遅延読み込み（Lazy Load）**: 大規模リポジトリでも SSH 越しの初回表示を高速にするため、ディレクトリ展開時に `list_dir` を呼ぶ。
-- **Git 状態の自動更新**: `FsChanged` イベントをトリガーに（デバウンスして）`git_status` を再取得し、ファイルツリーのバッジや Git パネルを最新化する。
+- **Git 状態の自動更新**: `FsChanged` イベントをトリガーに（デバウンスして）`git_status` を再取得し、Git パネルを最新化する。
 
 workspace がリポジトリの一部でも表示・操作はその範囲に限る。commit 時に Conflict が返ったら、範囲外のステージ済み変更を確認するよう案内する。
 
 ### C. 統合ターミナル UI
-- タブごとに term_open でセッションを作る。recv の Output を GPUI 側の alacritty_terminal（WebView なら xterm.js）へ渡し、入力とカーソル位置応答を session.input へ返す。ヘッドレス用 responder と二重応答しない。
+- タブごとに term_open でセッションを作る。recv の Output を alacritty_terminalへ渡し、入力とカーソル位置応答を session.input へ返す。ヘッドレス用 responder と二重応答しない。
 - 列数・行数が変化した場合だけ session.resize を呼ぶ。Exit で終了状態を表示する。Timeout 時は出力欠落の可能性を表示する。タブを閉じるときは session.close を呼ぶ。
 
 ### D. ACP クライアント UI（Phase 2 以降）
@@ -121,6 +119,6 @@ workspace がリポジトリの一部でも表示・操作はその範囲に限�
 
 ## 3. 接続先切り替え（ワークスペーススイッチャー）
 - 切り替え・終了時は旧クライアントの shutdown を待ち、Watcher と PTY を残さない。
-- Phase 1b ではローカルフォルダのみ。以下は Phase 3 以降の構想。
+- Phase 1c ではローカルフォルダのみ。以下は Phase 3 以降の構想。
 - 起動時またはコマンドパレットから「ローカルフォルダを開く」「WSL に接続」「SSH ホストに接続」を選択できるようにする。
 - 接続先はプロファイル（`~/.config/my-editor/connections.toml` 等）として保存し、接続中はステータスバーに `Local` / `WSL: Ubuntu` / `SSH: dev-server` のように現在の接続先とレイテンシ（`Ping`/`Pong` 結果）を表示する。

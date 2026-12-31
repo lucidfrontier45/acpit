@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: Text and data mining (TDM) reserved — EU 2019/790 Art. 4(3)
 
-//! The client is opened and shut down on Tokio, never on the GPUI event loop.
+//! The client is opened and shut down on Tokio, never on the UI thread.
 
 use acpit_transport::{FsChanged, LocalWorkspaceClient, WorkspaceClient};
 use std::{path::PathBuf, sync::Arc};

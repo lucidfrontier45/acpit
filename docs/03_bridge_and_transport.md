@@ -6,7 +6,7 @@
 
 ## クライアント共通契約
 
-Phase 1b では CLI と GPUI が同じローカル実装を利用する。UI の Stage / Unstage は
+Phase 1c では CLI と Rune UI が同じローカル実装を利用する。UI の Stage / Unstage は
 `git_stage` / `git_unstage` に workspace 相対パスのリストを渡す。接続先の切り替えは
 購読とタブを破棄し、旧クライアントの `shutdown` 完了後に次のクライアントを開く。
 UI は wire ID や host-core の内部ハンドルを保持しない。

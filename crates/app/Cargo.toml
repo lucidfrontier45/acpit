@@ -7,17 +7,18 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
-gpui.workspace = true
-gpui_platform.workspace = true
 acpit-transport.workspace = true
 acpit-protocol.workspace = true
-unicode-segmentation.workspace = true
 pulldown-cmark.workspace = true
 syntect.workspace = true
 percent-encoding.workspace = true
 alacritty_terminal.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+rune = { workspace = true, features = ["native-file-dialog"] }
+rune-kit.workspace = true
 
 [dev-dependencies]
+unicode-segmentation.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros"] }
+rune = { workspace = true, features = ["native-file-dialog", "test-support"] }

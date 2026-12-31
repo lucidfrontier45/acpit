@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: Text and data mining (TDM) reserved — EU 2019/790 Art. 4(3)
 
-use super::{Command, Dimensions, Processor, Replies, Scroll, SizeCells, Term, drive, mpsc};
+use crate::model::terminal::{Command, Replies, SizeCells, drive, pump};
+use alacritty_terminal::{
+    Term,
+    grid::{Dimensions, Scroll},
+    vte::ansi::Processor,
+};
+use tokio::sync::mpsc;
 
 #[test]
 fn split_cursor_request_uses_current_position_once() {
@@ -48,7 +54,7 @@ async fn closing_output_cancels_a_blocked_writer() {
         drop(output);
     };
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        let (result, ()) = tokio::join!(super::pump(&session, &tx, blocked), close);
+        let (result, ()) = tokio::join!(pump(&session, &tx, blocked), close);
         assert_eq!(result.unwrap(), "Closed");
         session.close().await.unwrap();
     })
@@ -76,4 +82,20 @@ async fn dropping_terminal_tab_closes_actor_while_shell_is_running() {
         .unwrap();
     assert_eq!(result.unwrap(), "Closed");
     connection.client.shutdown().await.unwrap();
+}
+#[test]
+fn full_width_combining_and_output_flood_keep_cursor_alignment() {
+    use crate::model::terminal::TerminalModel;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut model = TerminalModel::new(SizeCells(80, 24), tx);
+    model.advance(&b"line\r\n".repeat(20_000));
+    model.advance("日e\u{301}X".as_bytes());
+    let lines = model.rows();
+    let last = lines.last().unwrap();
+    assert!(last.text.starts_with("日e\u{301}X"));
+    assert!(last.styles[0].1.wide);
+    assert_eq!(last.styles.len(), 79);
+    assert_eq!(last.styles[1].0, 3..6);
+    model.scroll(20);
+    assert_eq!(model.term.renderable_content().display_offset, 20);
 }
