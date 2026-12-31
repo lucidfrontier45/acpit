@@ -103,9 +103,10 @@ acpit/
   - [ ] 物理高 DPI ディスプレイでの実機確認。検証環境が 1920x1080 / 96 DPI の単一ディスプレイのため未実施。2 倍スケールの headless 描画（`dark` シナリオ、2000x1400）と `Runtime`（`Env.scale = 2`）は確認済み
   - [ ] Linux と macOS でのネイティブ起動の実機確認。`x86_64-unknown-linux-musl` と `aarch64-apple-darwin` はクロス `cargo check` のみ成功
 - Phase 2: ACPクライアント統合
-  - [ ] `host-core` の ACP エージェントのプロセス管理と JSON-RPC 中継
-  - [ ] エージェントからの `fs/*`、`terminal/*` リクエストのルーティング
-  - [ ] ACP チャットペインとユーザー承認ダイアログ
+  - [x] `host-core` の ACP エージェントのプロセス管理と JSON-RPC 中継（PR #4）
+  - [x] エージェントからの `fs/*`、`terminal/*` リクエストのルーティング、権限要求と未保存バッファの競合処理
+  - [x] ACP チャットペインとユーザー承認カード、CLI の REPL と単発プロンプト（PR #4）
+  - [ ] 承認拒否の pi-bolt 実機確認。pi-bolt 1.12.0 の default では承認要求が発生しないため、モックと Rune の headless 検証のみ
 - Phase 3: Remote Bridge 化と WSL 対応
   - [ ] `bridge` バイナリと stdio ハンドシェイク、MessagePack フレーム通信
   - [ ] `RemoteWorkspaceClient`
