@@ -272,3 +272,22 @@ fn tool_update_does_not_replace_a_previous_reply_segment() {
     assert_eq!(*first, markdown::parse("first"));
     assert_eq!(*second, markdown::parse("second"));
 }
+
+#[test]
+fn dismissed_terminal_stays_closed_until_new_session() {
+    let mut state = AppState::without_runtime();
+    state.agent_output("one", b"first");
+    state.agent_output("two", b"other");
+    state.close_shell(0, &mut Tx::at(0.));
+    state.panel = false;
+    state.agent_output("one", b"second");
+    assert!(!state.panel);
+    assert_eq!(state.shells.len(), 1);
+    assert_eq!(
+        state.shells[state.active_shell].agent.as_deref(),
+        Some("two")
+    );
+    state.chat_notice(crate::state::chat::Notice::Ready);
+    state.agent_output("one", b"new session");
+    assert_eq!(state.shells.len(), 2);
+}

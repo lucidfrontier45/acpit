@@ -57,6 +57,7 @@ pub(crate) enum Item {
 }
 
 pub(crate) struct Chat {
+    pub(super) dismissed_terminals: std::collections::HashSet<String>,
     pub pane: PaneState,
     pub status: Status,
     pub items: Vec<Item>,
@@ -66,6 +67,7 @@ pub(crate) struct Chat {
 impl Default for Chat {
     fn default() -> Self {
         Self {
+            dismissed_terminals: Default::default(),
             pane: PaneState::new(370.).range(290., 720.).collapsed(),
             status: Status::Offline,
             items: vec![],
@@ -190,11 +192,13 @@ impl AppState {
         let chat = &mut self.chat;
         match notice {
             Notice::Ready => {
+                chat.dismissed_terminals.clear();
                 chat.items.clear();
                 chat.status = Status::Ready;
             }
             Notice::Closed(error) => {
                 chat.status = Status::Offline;
+                chat.dismissed_terminals.clear();
                 chat.sender = None;
                 chat.invalidate();
                 if let Some(reason) = error {

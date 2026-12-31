@@ -412,3 +412,35 @@ async fn aliased_workspace_advertises_the_host_path_for_delegated_reads() {
     );
     client.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn drains_pipelined_requests_before_agent_reads_large_replies() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let client = Arc::new(LocalWorkspaceClient::open(dir.path()).unwrap());
+    let path = client.acp_cwd().join("large.txt");
+    let payload = "x".repeat(512 * 1024);
+    std::fs::write(&path, format!("first-marker{payload}")).unwrap();
+    let first = json!({"jsonrpc":"2.0","method":"fs/read_text_file","id":11,"params":{"sessionId":"s","path":path}});
+    let second = json!({"jsonrpc":"2.0","method":"fs/write_text_file","id":12,"params":{"sessionId":"s","path":path,"content":payload}});
+    std::fs::write(dir.path().join("requests"), format!("{first}\n{second}\n")).unwrap();
+    let mut config = mock(&[INIT, NEW, ("session/prompt", "")]);
+    let script = config.args.last_mut().unwrap();
+    #[cfg(windows)]
+    script.push_str("[Console]::Write([IO.File]::ReadAllText('requests'));if (![Console]::ReadLine().Contains('first-marker')) {exit 41};if (![Console]::ReadLine().Contains('result')) {exit 42};");
+    #[cfg(not(windows))]
+    script.push_str("cat requests; IFS= read -r a; IFS= read -r b; case $a in *first-marker*) ;; *) exit 41;; esac; case $b in *result*) ;; *) exit 42;; esac; ");
+    let done = mock(&[(
+        "",
+        r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#,
+    )]);
+    script.push_str(done.args.last().unwrap());
+    let mut session = Session::connect(client.clone(), config).await.unwrap();
+    session.prompt("pipeline").await.unwrap();
+    assert_eq!(
+        session.next_update().await.unwrap(),
+        Update::Complete("end_turn".into())
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), payload);
+    client.shutdown().await.unwrap();
+}

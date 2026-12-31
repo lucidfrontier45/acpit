@@ -2,11 +2,11 @@
 // Rights-Reserved: Text and data mining (TDM) reserved — EU 2019/790 Art. 4(3)
 
 //! ACP reverse calls. Only terminals created by this agent are addressable.
-use super::{AcpEvent, Write, send};
+use super::{AcpEvent, IO_WAIT, Write, disconnected, timed_out};
 use crate::{
     fs,
     paths::{WorkspacePaths, child_path},
-    terminal::{TermMessage, TerminalManager},
+    terminal::{TermFinish, TermMessage, TerminalManager},
 };
 use acpit_protocol::{ErrorCode, RpcError, RpcResult, limits::MAX_ACP_SIZE};
 use agent_client_protocol_schema::v1::{
@@ -23,8 +23,57 @@ use tokio::{
 struct Snapshot {
     bytes: Vec<u8>,
     truncated: bool,
-    exit: Option<Value>,
+    exit: Option<RpcResult<Value>>,
 }
+impl Snapshot {
+    fn output(&self) -> RpcResult<Value> {
+        let status = self.exit.clone().transpose()?;
+        let mut result =
+            json!({"output":String::from_utf8_lossy(&self.bytes),"truncated":self.truncated});
+        if let Some(status) = status {
+            result["exitStatus"] = status;
+        }
+        Ok(result)
+    }
+
+    async fn wait(mut rx: watch::Receiver<Self>) -> RpcResult<Value> {
+        rx.wait_for(|s| s.exit.is_some())
+            .await
+            .ok()
+            .and_then(|s| s.exit.clone())
+            .unwrap_or_else(|| Err(missing()))
+    }
+
+    fn finish(message: Option<TermMessage>, finish: Option<TermFinish>) -> RpcResult<Value> {
+        match message {
+            Some(TermMessage::Exit { code: Some(code) }) => Ok(json!({"exitCode":code})),
+            Some(TermMessage::Exit { code: None }) => Ok(json!({})),
+            Some(TermMessage::Failed { error }) => Err(error),
+            Some(TermMessage::Output(_)) => unreachable!("output handled by reader"),
+            None => Self::closed(finish),
+        }
+    }
+
+    fn closed(finish: Option<TermFinish>) -> RpcResult<Value> {
+        // A full events queue can suppress the explicit Failed message.
+        match finish {
+            Some(TermFinish::Closed) => Ok(json!({})),
+            Some(TermFinish::TimedOut) => Err(RpcError::new(
+                ErrorCode::Timeout,
+                "terminal output drain timed out",
+            )),
+            _ => Err(RpcError::new(
+                ErrorCode::Terminal,
+                "terminal output ended without exit status",
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/acp_output.rs"]
+mod tests;
+
 struct Terminal {
     snapshot: watch::Receiver<Snapshot>,
     reader: tokio::task::JoinHandle<()>,
@@ -64,7 +113,22 @@ async fn reply(tx: &mpsc::Sender<Write>, id: Value, result: RpcResult<Value>) ->
             json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"response too large"}})
                 .to_string();
     }
-    send(tx, msg).await
+    // The supervisor propagates write failures. Waiting for its acknowledgement
+    // here would deadlock agents still writing pipelined requests to stdout.
+    if msg.len() > MAX_ACP_SIZE {
+        return Err(super::too_large());
+    }
+    tokio::time::timeout(
+        IO_WAIT,
+        tx.send(Write {
+            line: msg,
+            new_session_id: None,
+            ack: None,
+        }),
+    )
+    .await
+    .map_err(|_| timed_out())?
+    .map_err(|_| disconnected())
 }
 
 impl Operations {
@@ -130,17 +194,10 @@ impl Operations {
                     if self.waiting.len() >= 64 {
                         return Err(bad("too many terminal waiters"));
                     }
-                    let mut rx = term.snapshot.clone();
+                    let rx = term.snapshot.clone();
                     let tx = self.tx.clone();
-                    self.waiting.spawn(async move {
-                        let value = rx
-                            .wait_for(|s| s.exit.is_some())
-                            .await
-                            .ok()
-                            .and_then(|s| s.exit.clone())
-                            .ok_or_else(missing);
-                        reply(&tx, id, value).await
-                    });
+                    self.waiting
+                        .spawn(async move { reply(&tx, id, Snapshot::wait(rx).await).await });
                     return Ok(true);
                 }
                 Err(missing())
@@ -182,13 +239,7 @@ impl Operations {
                 let id = params["terminalId"].as_str().ok_or_else(missing)?;
                 let term = self.terminals.get(id).ok_or_else(missing)?;
                 if method == "terminal/output" {
-                    let s = term.snapshot.borrow();
-                    let mut result =
-                        json!({"output":String::from_utf8_lossy(&s.bytes),"truncated":s.truncated});
-                    if let Some(status) = &s.exit {
-                        result["exitStatus"] = status.clone();
-                    }
-                    return Ok(result);
+                    return term.snapshot.borrow().output();
                 }
                 if term.snapshot.borrow().exit.is_none() {
                     self.manager.close(id).await.or_else(|e| {
@@ -264,12 +315,7 @@ impl Operations {
                         }
                     }
                     other => {
-                        let status = match other {
-                            Some(TermMessage::Exit { code: Some(code) }) => {
-                                json!({"exitCode":code})
-                            }
-                            _ => json!({}),
-                        };
+                        let status = Snapshot::finish(other, *handle.finish.borrow());
                         tx.send_modify(|s| s.exit = Some(status));
                         break;
                     }

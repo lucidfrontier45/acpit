@@ -93,3 +93,105 @@ async fn disconnect_while_waiting_for_permission_exits_turn() {
         ErrorCode::Disconnected
     );
 }
+
+// Run the real CLI loop in a separate controlling terminal. The outer test
+// cannot share its process group: Ctrl+C must reach only the CLI.
+#[cfg(unix)]
+#[test]
+fn foreground_interrupt_and_agent_group_cleanup() {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::{
+        io::Write,
+        process::Command,
+        time::{Duration, Instant},
+    };
+    const CHILD: &str = "ACPIT_PTY_TEST_ROOT";
+    if let Some(root) = std::env::var_os(CHILD) {
+        let opts = Options {
+            agent: Some("sh".into()),
+            args: vec!["agent.sh".into()],
+            prompt: None,
+        };
+        let result = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(crate::run(crate::Cli {
+                workspace: root.into(),
+                command: crate::Command::Acp(opts),
+            }));
+        result.unwrap();
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("agent.sh"),
+        r#"
+set -e
+expect() {
+    IFS= read -r msg
+    case "$msg" in *"$1"*) ;; *) exit 42;; esac
+}
+expect initialize
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+expect session/new
+echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}'
+expect session/prompt
+sleep 120 &
+echo $! > grandchild
+touch ready
+expect session/cancel
+echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}'
+touch cancelled
+expect session/prompt
+echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+touch second
+wait
+"#,
+    )
+    .unwrap();
+    let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+    let mut cmd = CommandBuilder::new(std::env::current_exe().unwrap());
+    cmd.args([
+        "--exact",
+        "acp::tests::foreground_interrupt_and_agent_group_cleanup",
+        "--nocapture",
+    ]);
+    cmd.env(CHILD, root.path());
+    let mut child = pair.slave.spawn_command(cmd).unwrap();
+    drop(pair.slave);
+    let mut input = pair.master.take_writer().unwrap();
+    let wait = |condition: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !condition() {
+            assert!(Instant::now() < deadline, "Unix ACP PTY test timed out");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+    input.write_all(b"first\n").unwrap();
+    wait(&|| root.path().join("ready").exists());
+    input.write_all(b"\x03").unwrap();
+    wait(&|| root.path().join("cancelled").exists());
+    input.write_all(b"second\n").unwrap();
+    wait(&|| root.path().join("second").exists());
+    input.write_all(b"/quit\n").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("CLI failed to exit");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let pid = std::fs::read_to_string(root.path().join("grandchild")).unwrap();
+    wait(&|| {
+        let ps = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid.trim()])
+            .output()
+            .unwrap();
+        let status = String::from_utf8_lossy(&ps.stdout);
+        status.trim().is_empty() || status.trim().starts_with('Z')
+    });
+}

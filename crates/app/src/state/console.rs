@@ -99,6 +99,9 @@ pub(crate) fn key_input(event: &KeyEvent) -> KeyInput {
 
 impl AppState {
     pub(crate) fn agent_output(&mut self, id: &str, data: &[u8]) {
+        if self.chat.dismissed_terminals.contains(id) {
+            return;
+        }
         let index = self
             .shells
             .iter()
@@ -176,6 +179,9 @@ impl AppState {
         self.focus_terminal(tx);
     }
     pub(crate) fn close_shell(&mut self, i: usize, tx: &mut Tx) {
+        if let Some(id) = self.shells.get(i).and_then(|s| s.agent.as_ref()) {
+            self.chat.dismissed_terminals.insert(id.clone());
+        }
         self.active_shell =
             crate::model::session::remove_console(&mut self.shells, self.active_shell, i);
         if self.shells.is_empty() {

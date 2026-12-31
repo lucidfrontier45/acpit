@@ -28,7 +28,24 @@ const IO_WAIT: Duration = Duration::from_secs(10);
 pub(crate) struct Write {
     line: String,
     new_session_id: Option<Value>,
-    ack: oneshot::Sender<RpcResult<()>>,
+    ack: Option<oneshot::Sender<RpcResult<()>>>,
+}
+
+// Own the process group, not just the immediate child. This also covers
+// cancellation of the supervisor while the runtime is shutting down.
+#[cfg(unix)]
+struct AgentGroup(rustix::process::Pid);
+
+#[cfg(unix)]
+impl Drop for AgentGroup {
+    fn drop(&mut self) {
+        use rustix::process::{Signal, kill_process_group};
+        if let Err(err) = kill_process_group(self.0, Signal::KILL)
+            && err != rustix::io::Errno::SRCH
+        {
+            tracing::warn!(%err,"failed to terminate ACP process group");
+        }
+    }
 }
 
 #[derive(Default)]
@@ -103,7 +120,14 @@ impl Agent {
             .stderr(Stdio::piped());
         #[cfg(windows)]
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        #[cfg(unix)]
+        cmd.process_group(0);
         let mut child = cmd.spawn()?;
+        #[cfg(unix)]
+        let group = AgentGroup(
+            rustix::process::Pid::from_raw(child.id().expect("fresh child") as i32)
+                .expect("positive PID"),
+        );
         #[cfg(windows)]
         let job = crate::terminal::ProcessJob::from_handle(child.raw_handle());
         let mut input = child.stdin.take().unwrap();
@@ -143,7 +167,9 @@ impl Agent {
                         .await
                         .map_err(|_| timed_out())
                         .and_then(|r| r.map_err(Into::into));
-                    let _ = ack.send(result.clone());
+                    if let Some(ack) = ack {
+                        let _ = ack.send(result.clone());
+                    }
                     result?;
                 }
                 Ok(())
@@ -162,6 +188,8 @@ impl Agent {
             };
             drop(input);
             drop(rx);
+            #[cfg(unix)]
+            drop(group);
             ops.close().await;
             if !matches!(result, Some(Ok(())))
                 || timeout(Duration::from_millis(500), child.wait())
@@ -223,7 +251,7 @@ pub(crate) async fn send(tx: &mpsc::Sender<Write>, line: String) -> RpcResult<()
         tx.send(Write {
             line,
             new_session_id,
-            ack,
+            ack: Some(ack),
         }),
     )
     .await
