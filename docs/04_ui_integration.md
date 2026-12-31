@@ -71,6 +71,7 @@ pub trait WorkspaceClient: Send + Sync {
     async fn term_open(&self, cols: u16, rows: u16, cwd: Option<String>, cmd: Option<Vec<String>>) -> Result<TerminalSession>;
 
     // ACP v1（ローカル）
+    fn acp_cwd(&self) -> std::path::PathBuf;
     async fn subscribe_acp(&self) -> Result<mpsc::Receiver<AcpEvent>>;
     async fn acp_spawn(&self, command: String, args: Vec<String>, env: HashMap<String, String>) -> Result<()>;
     async fn acp_send(&self, json: String) -> Result<()>;

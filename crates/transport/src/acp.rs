@@ -10,7 +10,7 @@ use agent_client_protocol_schema::{
     v1::{InitializeResponse, NewSessionResponse},
 };
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::{
     sync::mpsc,
     time::{Instant, timeout_at},
@@ -60,12 +60,9 @@ fn expired() -> RpcError {
 }
 
 impl Session {
-    pub async fn connect(
-        client: Arc<dyn WorkspaceClient>,
-        root: &Path,
-        config: AgentConfig,
-    ) -> RpcResult<Self> {
-        let cwd = std::path::absolute(root)?
+    pub async fn connect(client: Arc<dyn WorkspaceClient>, config: AgentConfig) -> RpcResult<Self> {
+        let cwd = client
+            .acp_cwd()
             .into_os_string()
             .into_string()
             .map_err(|_| RpcError::invalid_path("ACP requires UTF-8 cwd"))?;

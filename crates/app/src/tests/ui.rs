@@ -80,11 +80,13 @@ fn chat_renders_and_answers_only_once() {
     assert_eq!(rt.state.shells[0].agent.as_deref(), Some("term"));
     rt.state.chat_notice(Notice::Closed(None));
     assert!(rt.state.chat.sender.is_none());
-    rt.state
-        .chat_notice(Notice::Markdown(crate::model::markdown::parse(&format!(
+    rt.state.chat_notice(Notice::Markdown {
+        start: true,
+        blocks: crate::model::markdown::parse(&format!(
             "{}\n\n~~~rs\nlet n=1;\n~~~",
             "Long text ".repeat(128)
-        ))));
+        )),
+    });
     rt.invalidate();
     rt.frame(0.6);
     assert!(rt.find("acp-start").is_some());
@@ -218,4 +220,55 @@ fn terminal_bursts_render_only_the_visible_grid() {
     let rows = model.rows();
     assert_eq!(rows.len(), model.size.1 as usize);
     assert!(rows[0].text.contains("日本語 output 1234"));
+}
+
+#[test]
+fn delayed_permission_after_cancel_does_not_send_another_response() {
+    use crate::state::chat::{Command, Notice, Status};
+    use acpit_transport::acp::Update;
+    let mut state = AppState::without_runtime();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    state.chat.sender = Some(tx);
+    state.chat.status = Status::Generating;
+    let delayed = Notice::Update(Update::Permission {
+        id: 7.into(),
+        params: serde_json::json!({}),
+    });
+    state.chat_action(Command::Cancel, &mut Tx::at(0.));
+    assert!(matches!(rx.try_recv(), Ok(Command::Cancel)));
+    state.chat_notice(delayed);
+    assert!(rx.try_recv().is_err());
+    assert!(state.chat.items.is_empty());
+    state.chat_notice(Notice::Update(Update::Complete("cancelled".into())));
+    assert!(state.chat.status == Status::Ready);
+}
+
+#[test]
+fn tool_update_does_not_replace_a_previous_reply_segment() {
+    use crate::model::markdown;
+    use crate::state::chat::{Item, Notice, ReplyStream};
+    use acpit_transport::acp::Update;
+    let mut state = AppState::without_runtime();
+    let tool = |kind| {
+        Notice::Update(Update::Tool(
+            serde_json::json!({"toolCallId":"A","sessionUpdate":kind}),
+        ))
+    };
+    state.chat_notice(tool("tool_call"));
+    let mut segment = ReplyStream::default();
+    segment.text.push_str("fir");
+    state.chat_notice(segment.snapshot());
+    segment.text.push_str("st");
+    state.chat_notice(segment.snapshot());
+    state.chat_notice(tool("tool_call_update"));
+    let mut segment = ReplyStream::default();
+    segment.text.push_str("second");
+    state.chat_notice(segment.snapshot());
+    state.chat_notice(Notice::Update(Update::Complete("end_turn".into())));
+    let [Item::Tool(..), Item::Reply(first), Item::Reply(second)] = state.chat.items.as_slice()
+    else {
+        panic!("expected two reply segments")
+    };
+    assert_eq!(*first, markdown::parse("first"));
+    assert_eq!(*second, markdown::parse("second"));
 }

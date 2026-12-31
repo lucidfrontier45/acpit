@@ -9,9 +9,12 @@ dependencies = [
  "acpit-protocol",
  "acpit-transport",
  "clap",
+ "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

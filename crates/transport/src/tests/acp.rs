@@ -120,7 +120,7 @@ async fn mismatched_id_and_crash_fail_without_hanging() {
         ),
         ("", ErrorCode::Disconnected),
     ] {
-        let err = Session::connect(client.clone(), dir.path(), mock(&[("initialize", reply)]))
+        let err = Session::connect(client.clone(), mock(&[("initialize", reply)]))
             .await
             .err()
             .unwrap();
@@ -135,7 +135,6 @@ async fn silent_prompt_times_out_and_shutdown_reaps_agent() {
     let client = Arc::new(LocalWorkspaceClient::open(dir.path()).unwrap());
     let mut session = Session::connect(
         client.clone(),
-        dir.path(),
         mock(&[INIT, NEW, ("session/prompt", ""), ("never", "")]),
     )
     .await
@@ -196,9 +195,7 @@ async fn reverse_calls_and_permissions_do_not_collide_with_prompt_id() {
             r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#,
         ),
     ]);
-    let mut s = Session::connect(client.clone(), dir.path(), config)
-        .await
-        .unwrap();
+    let mut s = Session::connect(client.clone(), config).await.unwrap();
     s.prompt("test").await.unwrap();
     for answer in [Some("yes"), Some("no"), None] {
         let Update::Permission { id, .. } = s.next_update().await.unwrap() else {
@@ -259,9 +256,7 @@ reply $prompt.id @{stopReason='end_turn'}
     let client = Arc::new(LocalWorkspaceClient::open(dir.path()).unwrap());
     let mut config = mock(&[]);
     *config.args.last_mut().unwrap() = script.into();
-    let mut s = Session::connect(client.clone(), dir.path(), config)
-        .await
-        .unwrap();
+    let mut s = Session::connect(client.clone(), config).await.unwrap();
     s.prompt("test").await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         while s.busy() {
@@ -291,9 +286,7 @@ async fn terminal_events_reach_client() {
             r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#,
         ),
     ]);
-    let mut s = Session::connect(client.clone(), dir.path(), config)
-        .await
-        .unwrap();
+    let mut s = Session::connect(client.clone(), config).await.unwrap();
     s.prompt("test").await.unwrap();
     let mut bytes = Vec::new();
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
@@ -329,9 +322,7 @@ async fn streams_then_cancels_and_restarts() {
             r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#,
         ),
     ]);
-    let mut session = Session::connect(client.clone(), dir.path(), config)
-        .await
-        .unwrap();
+    let mut session = Session::connect(client.clone(), config).await.unwrap();
     session.prompt("hello").await.unwrap();
     assert_eq!(
         session.prompt("again").await.unwrap_err().code,
@@ -356,7 +347,6 @@ async fn streams_then_cancels_and_restarts() {
     client.acp_stop().await.unwrap();
     let mut session = Session::connect(
         client.clone(),
-        dir.path(),
         mock(&[INIT, NEW, ("session/prompt", "bad")]),
     )
     .await
@@ -374,8 +364,51 @@ async fn streams_then_cancels_and_restarts() {
 async fn pi_bolt_handshake() {
     let dir = tempfile::tempdir().unwrap();
     let client = Arc::new(LocalWorkspaceClient::open(dir.path()).unwrap());
-    let _session = Session::connect(client.clone(), dir.path(), AgentConfig::default())
+    let _session = Session::connect(client.clone(), AgentConfig::default())
         .await
         .unwrap();
+    client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn aliased_workspace_advertises_the_host_path_for_delegated_reads() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("actual");
+    let alias = dir.path().join("alias");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("note.txt"), "alias-marker").unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&alias)
+            .arg(&real)
+            .status()
+            .unwrap()
+            .success()
+    );
+    #[cfg(not(windows))]
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let client = Arc::new(LocalWorkspaceClient::open(alias).unwrap());
+    let cwd = client.acp_cwd();
+    assert_eq!(cwd.file_name().unwrap(), "actual");
+    let expected = format!("\"cwd\":{}", json!(cwd));
+    let read=json!({"jsonrpc":"2.0","id":7,"method":"fs/read_text_file","params":{"sessionId":"s","path":cwd.join("note.txt")}}).to_string();
+    let config = mock(&[
+        INIT,
+        (&expected, NEW.1),
+        ("session/prompt", &read),
+        (
+            "alias-marker",
+            r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#,
+        ),
+    ]);
+    let mut session = Session::connect(client.clone(), config).await.unwrap();
+    session.prompt("read").await.unwrap();
+    assert_eq!(
+        session.next_update().await.unwrap(),
+        Update::Complete("end_turn".into())
+    );
     client.shutdown().await.unwrap();
 }

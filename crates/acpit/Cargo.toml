@@ -7,9 +7,14 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+serde_json.workspace = true
+uuid.workspace = true
 acpit-protocol = { workspace = true }
 acpit-transport = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "io-util", "io-std", "time", "signal"] }
 clap = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tempfile.workspace = true

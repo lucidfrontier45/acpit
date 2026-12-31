@@ -86,8 +86,9 @@ cargo run --locked -p acpit -- --workspace . acp --agent pi-bolt -- --acp
 ~~~
 
 The CLI accepts one prompt per line. Use Ctrl+C to cancel a turn, /new to restart, or
-/quit to exit. Interactive permission requests show the agent's numbered options.
-A blank or invalid choice, redirected input, or --prompt cancels the request.
+/quit to exit. For each interactive permission request, type the fresh code shown alongside the options,
+a space, then the option number (for example, `a7b84509 1`). A number alone, a blank or
+invalid choice, redirected input, or `--prompt` cancels the request.
 
 **This is not a sandbox.** The default is pi-bolt --acp in its normal mode. Agents can
 read, edit, and run commands directly with your account's privileges. Only operations

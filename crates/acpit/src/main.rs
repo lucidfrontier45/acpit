@@ -111,7 +111,7 @@ async fn main() -> ExitCode {
 async fn run(cli: Cli) -> RpcResult<()> {
     let client: Arc<dyn WorkspaceClient> = Arc::new(LocalWorkspaceClient::open(&cli.workspace)?);
     let execution = match cli.command {
-        Command::Acp(opts) => acp::run(client.clone(), &cli.workspace, opts).await,
+        Command::Acp(opts) => acp::run(client.clone(), opts).await,
         command => tokio::select! {
             result=dispatch(client.as_ref(),command)=>result,
             _=wait_for_interrupt()=>Ok(()),

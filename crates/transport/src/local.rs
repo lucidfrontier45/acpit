@@ -54,6 +54,10 @@ impl LocalWorkspaceClient {
 
 #[async_trait]
 impl WorkspaceClient for LocalWorkspaceClient {
+    fn acp_cwd(&self) -> std::path::PathBuf {
+        acpit_host_core::paths::child_path(self.host.root())
+    }
+
     async fn ping(&self, seq: u64) -> RpcResult<u64> {
         Ok(seq)
     }

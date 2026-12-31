@@ -14,6 +14,8 @@ use crate::session::{AcpEvent, TerminalSession};
 
 #[async_trait]
 pub trait WorkspaceClient: Send + Sync {
+    /// Absolute workspace path as seen by the agent process.
+    fn acp_cwd(&self) -> std::path::PathBuf;
     async fn ping(&self, seq: u64) -> RpcResult<u64>;
     async fn shutdown(&self) -> RpcResult<()>;
     async fn subscribe_fs(&self) -> RpcResult<broadcast::Receiver<FsChanged>>;

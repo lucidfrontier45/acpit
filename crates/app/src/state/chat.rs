@@ -16,7 +16,7 @@ use acpit_transport::acp::{AgentConfig, Session, Update};
 use rune::{TextEdit, Tx};
 use rune_kit::shell::PaneState;
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 use tokio::sync::mpsc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,7 +39,7 @@ pub(crate) enum Command {
 pub(crate) enum Notice {
     Ready,
     Update(Update),
-    Markdown(Vec<Block>),
+    Markdown { blocks: Vec<Block>, start: bool },
     Closed(Option<String>),
 }
 
@@ -134,20 +134,19 @@ impl AppState {
         if self.chat.status != Status::Offline {
             return;
         }
-        let (Phase::Connected(root), Some(client), Some(jobs)) =
+        let (Phase::Connected(_), Some(client), Some(jobs)) =
             (&self.phase, self.client.clone(), &self.jobs)
         else {
             self.notify_at("Open a folder to start ACP".into(), tx);
             return;
         };
-        let root = root.clone();
         let (send, mut recv) = mpsc::channel(16);
         self.chat.sender = Some(send);
         self.chat.status = Status::Starting;
         let bridge = self.bridge.handle();
         let generation = self.generation;
         jobs.spawn(async move {
-            let result = drive(&client, &root, &mut recv, &bridge, generation).await;
+            let result = drive(&client, &mut recv, &bridge, generation).await;
             let cleanup = client.acp_stop().await;
             bridge.send(
                 generation,
@@ -202,8 +201,8 @@ impl AppState {
                     chat.items.push(Item::Info(reason));
                 }
             }
-            Notice::Markdown(blocks) => {
-                if let Some(Item::Reply(previous)) = chat.items.last_mut() {
+            Notice::Markdown { blocks, start } => {
+                if !start && let Some(Item::Reply(previous)) = chat.items.last_mut() {
                     *previous = blocks;
                 } else {
                     chat.items.push(Item::Reply(blocks));
@@ -238,8 +237,6 @@ impl AppState {
                         if !chat.pane.is_open() {
                             chat.pane.toggle();
                         }
-                    } else {
-                        chat.send(Command::Answer(id, None));
                     }
                 }
                 Update::Complete(reason) => {
@@ -257,9 +254,25 @@ impl AppState {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct ReplyStream {
+    pub(crate) text: String,
+    published: bool,
+}
+
+impl ReplyStream {
+    pub(crate) fn snapshot(&mut self) -> Notice {
+        let start = !self.published;
+        self.published = true;
+        Notice::Markdown {
+            blocks: markdown::parse(&self.text),
+            start,
+        }
+    }
+}
+
 async fn drive(
     client: &Client,
-    root: &Path,
     commands: &mut mpsc::Receiver<Command>,
     bridge: &BridgeHandle,
     generation: u64,
@@ -277,11 +290,12 @@ async fn drive(
     };
     loop {
         let mut session = tokio::select! {
-            result = Session::connect(client.clone(), root, AgentConfig::default()) => result?,
+            result = Session::connect(client.clone(), AgentConfig::default()) => result?,
             _ = commands.recv() => return Ok(()),
         };
         emit(Notice::Ready).await;
-        let mut answer = String::new();
+        let mut answer = ReplyStream::default();
+        let mut cancelling = false;
         let mut dirty = false;
         let mut ticks = tokio::time::interval(Duration::from_millis(60));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -294,30 +308,35 @@ async fn drive(
                         break;
                     }
                     Some(Command::Prompt(text)) => session.prompt(&text).await?,
-                    Some(Command::Cancel) => session.cancel().await?,
+                    Some(Command::Cancel) => {
+                        session.cancel().await?;
+                        cancelling = session.busy();
+                    }
                     Some(Command::Answer(id, option)) => {
-                        if session.busy() {
+                        if session.busy() && !cancelling {
                             session.answer(&id, option.as_deref()).await?;
                         }
                     }
                 },
                 _ = ticks.tick(), if dirty => {
-                    emit(Notice::Markdown(markdown::parse(&answer))).await;
+                    emit(answer.snapshot()).await;
                     dirty = false;
                 }
                 update = session.next_update() => match update? {
                     Update::Text(chunk) => {
-                        answer.push_str(&chunk);
+                        answer.text.push_str(&chunk);
                         dirty = true;
                     }
+                    Update::Permission { id, .. } if cancelling => session.answer(&id,None).await?,
                     Update::Other(_) => {}
                     output @ Update::Terminal { .. } => emit(Notice::Update(output)).await,
                     other => {
                         if dirty {
-                            emit(Notice::Markdown(markdown::parse(&answer))).await;
+                            emit(answer.snapshot()).await;
                             dirty = false;
                         }
-                        answer.clear();
+                        answer = ReplyStream::default();
+                        if matches!(other, Update::Complete(_)) { cancelling = false; }
                         emit(Notice::Update(other)).await;
                     }
                 }
